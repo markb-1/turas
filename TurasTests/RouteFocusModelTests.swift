@@ -358,23 +358,18 @@ final class RouteFocusModelTests: XCTestCase {
         XCTAssertNil(RouteFocusModel.pickStop(requested: nil, in: [], nearestTo: point))
     }
 
-    /// Two agencies share a short name: the line drawn is the one at the stop.
-    func testPickShapeTakesTheLinePassingTheStop() {
-        let cork = RouteShape(direction: 0, coordinates: [[51.8987, -8.4747], [51.8767, -8.6470]])
-        let shapes = [cork, shape0, shape1]
-        XCTAssertEqual(RouteFocusModel.pickShape(in: shapes, direction: 0, passing: outbound[1])?.coordinates, shape0.coordinates)
-        let corkStop = stop("K", "Ovens", lat: 51.8767, lon: -8.6470, seq: 1)
-        XCTAssertEqual(RouteFocusModel.pickShape(in: shapes, direction: 0, passing: corkStop)?.coordinates, cork.coordinates)
-        XCTAssertEqual(RouteFocusModel.pickShape(in: shapes, direction: 1, passing: corkStop)?.coordinates, shape1.coordinates, "only one to choose")
-        XCTAssertEqual(RouteFocusModel.pickShape(in: shapes, direction: 0, passing: nil)?.coordinates, cork.coordinates, "no stop: the busiest, listed first")
-        XCTAssertNil(RouteFocusModel.pickShape(in: [shape1], direction: 0, passing: outbound[1]))
-    }
-
-    /// Lines sharing a station: the busiest wins, not whichever is metres nearer.
-    func testPickShapePrefersTheBusiestLinePassingTheStop() {
-        let busiest = RouteShape(direction: 0, coordinates: [[53.3450, -6.2700], [53.3450, -6.2500]]) // 100 m north
-        let nearer = RouteShape(direction: 0, coordinates: [[53.3441, -6.2700], [53.3441, -6.2500]])
-        XCTAssertEqual(RouteFocusModel.pickShape(in: [busiest, nearer], direction: 0, passing: outbound[0])?.coordinates, busiest.coordinates)
+    /// Both branches pass the stop: the line drawn goes where the header says.
+    func testDrawsTheBranchTheHeaderNames() async {
+        let source = await staticSource()
+        let saggart = RouteShape(direction: 0, to: ["Saggart"], coordinates: [[53.3441, -6.2595], [53.2847, -6.4378]])
+        let tallaght = RouteShape(direction: 0, to: ["Tallaght"], coordinates: [[53.3441, -6.2595], [53.2875, -6.3746]])
+        for (headsign, expected) in [("LUAS Tallaght", tallaght), ("Saggart", saggart), ("Red Cow", saggart)] {
+            let target = RouteFocusTarget(route: route39A, mode: .bus, direction: 0, headsign: headsign, stop: FocusStop(outbound[0]))
+            let model = makeModel(target: target, staticSource: source, shapes: ["39A": [saggart, tallaght]])
+            await model.start()
+            XCTAssertEqual(model.shape?.coordinates, expected.coordinates, headsign)
+            model.stop()
+        }
     }
 
     func testFocusRegionFitsTheNearbyPartOfTheLine() {

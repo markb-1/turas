@@ -14,18 +14,22 @@ Files (read by RouteShapeService, RouteStopService and StaticDataStore):
                         TransportMode.from(rawRouteId:) knows their mode by.
   headsign_lookup.json  {"<name>_<direction>": destination}
   route_stops.json      {name: [{direction, stops: [{id, name, lat, lon, seq, t}]}]}
-  route_shapes.json     {name: [{direction, coordinates: [[lat, lon], ...]}]}
+  route_shapes.json     {name: [{direction, to: [destination, ...], coordinates: [[lat, lon], ...]}]}
+                        `to` is the last stop's name and, when it differs, the headsign.
 
-A short name can be several GTFS routes: two agencies' (Dublin and Cork 220) or Irish
-Rail's catch-all "rail" (one per line). Each has its own entry per direction, the one
-with the most departures first.
+A name and direction can have several lines, in the same order in both files. The name can
+be several GTFS routes: two agencies' (Dublin and Cork 220) or Irish Rail's catch-all
+"rail"; the one with the most departures comes first. And one route can need several: both
+branches of the Red line, or the Dublin-Limerick trains filed with a frequent shuttle.
 
-Each route and direction is drawn from one representative trip, which gives both the
-line and the stops. Its shape is the one whose stops serve the most departures of the
-route, so a full run beats a short working (the Green line to Sandyford) and the busier
-branch beats the longer one. Shapes with under COMMON_SHARE of the departures of the
-commonest one are passed over: a full run plus one school-day detour would otherwise
-always win. Departures are counted over the WEEKS after the feed starts.
+Each line is a real trip's stops and shape. Lines are chosen by the journeys they serve: a
+journey is a stop and the destination of a departure from it, and a line serves it by
+passing the stop and later the destination. So a full run beats a short working, and each
+branch counts for its own destination. The first line serves the most journeys, of the
+shapes with at least COMMON_SHARE of the commonest one's departures (a full run plus one
+school-day detour would otherwise always win). More are added while one serves at least
+NEW_SHARE of the route's journeys that no line serves yet. Departures are counted over the
+WEEKS after the feed starts.
 """
 
 import argparse
@@ -40,9 +44,10 @@ import zipfile
 from collections import Counter, defaultdict
 
 COMMON_SHARE = 0.25
+NEW_SHARE = 0.05
 WEEKS = 4
 # Douglas-Peucker tolerance: the drawn line stays this close to the real one.
-TOLERANCE_METRES = 12.0
+TOLERANCE_METRES = 16.0
 METRES_PER_DEGREE = 111_320.0
 
 RESOURCES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Turas", "Resources")
@@ -99,7 +104,7 @@ def service_days(feed):
     return Counter({service: len(days) for service, days in running.items()})
 
 
-# --- Choosing a representative trip ---
+# --- Choosing the lines ---
 
 class Variant:
     """The trips of one route and direction that follow one shape."""
@@ -108,26 +113,44 @@ class Variant:
         self.departures = 0  # in the window
         self.trips = []
         self.trip = None  # the one with the most stops
-        self.weight = 0
+        self.headsigns = Counter()
 
 
-def pick_shape(variants, calls):
-    """The shape that stands for a route and direction, of {shape_id: Variant}: see the
-    module docstring. Ties are broken by ID, so the choice does not depend on row order."""
+def pick_shapes(variants, calls):
+    """The shapes to draw for a route and direction, of {shape_id: Variant}, best first:
+    see the module docstring. Ties are broken by ID, so row order does not matter."""
     running = any(v.departures for v in variants.values())
-    for variant in variants.values():  # nothing runs in the window: count trips instead
-        variant.weight = variant.departures if running else len(variant.trips)
-    served = Counter()  # stop_id -> departures from it
-    for variant in variants.values():
-        for stop in {stop for _, stop, _ in calls[variant.trip]}:
-            served[stop] += variant.weight
+    # Nothing runs in the window: count trips instead.
+    weights = {shape: v.departures if running else len(v.trips) for shape, v in variants.items()}
+    stops = {shape: [stop for _, stop, _ in calls[v.trip]] for shape, v in variants.items()}
+    unserved = Counter()  # (stop, destination) -> departures
+    for shape, path in stops.items():
+        for stop in set(path[:-1]):
+            unserved[stop, path[-1]] += weights[shape]
+    least = NEW_SHARE * sum(unserved.values())
 
-    def score(shape):
-        stops = {stop for _, stop, _ in calls[variants[shape].trip]}
-        return (-sum(served[stop] for stop in stops), -variants[shape].weight, shape)
+    def serves(shape):
+        first = {stop: i for i, stop in reversed(list(enumerate(stops[shape])))}
+        last = {stop: i for i, stop in enumerate(stops[shape])}
+        return {(a, b) for a, b in unserved if first.get(a, math.inf) < last.get(b, -1)}
 
-    enough = max(1, COMMON_SHARE * max(v.weight for v in variants.values()))
-    return min((shape for shape, v in variants.items() if v.weight >= enough), key=score)
+    served = {shape: serves(shape) for shape, weight in weights.items() if weight}
+
+    def gain(shape):
+        return sum(unserved[journey] for journey in served[shape])
+
+    def best(shapes):
+        return min(shapes, key=lambda shape: (-gain(shape), -weights[shape], shape))
+
+    enough = COMMON_SHARE * max(weights.values())
+    chosen, shape = [], best(shape for shape in served if weights[shape] >= enough)
+    while True:
+        chosen.append(shape)
+        for journey in served[shape]:
+            unserved[journey] = 0
+        shape = best(served)
+        if gain(shape) < max(1, least):
+            return chosen
 
 
 # --- Geometry ---
@@ -175,6 +198,10 @@ def lookup_id(route_id, route_type):
     return route_id
 
 
+def commonest(counts):
+    return min(counts, key=lambda text: (-counts[text], text))
+
+
 def build(feed, log=lambda message: None):
     """Returns {file name: contents} for an open GTFS zip."""
     names, lookup = {}, {}
@@ -198,6 +225,7 @@ def build(feed, log=lambda message: None):
         variant.trips.append(trip)
         headsign = headsign.strip()
         if headsign:
+            variant.headsigns[headsign] += days[service] + 1e-6
             # A trip outside the window still counts a little: some routes only have those.
             headsigns[names[route_id], direction][headsign] += days[service] + 1e-6
 
@@ -219,14 +247,10 @@ def build(feed, log=lambda message: None):
     ):
         if trip in calls:
             calls[trip].append((int(sequence), stop, parse_time(arrival)))
-    chosen = {}  # (route_id, direction) -> (shape_id, trip_id)
-    for line, variants in lines.items():
-        if variants:
-            shape = pick_shape(variants, calls)
-            chosen[line] = shape, variants[shape].trip
+    chosen = {line: pick_shapes(variants, calls) for line, variants in lines.items() if variants}
 
     log("Reading the chosen shapes")
-    points = {shape: [] for shape, _ in chosen.values() if shape}
+    points = {shape: [] for shapes in chosen.values() for shape in shapes if shape}
     for shape, lat, lon, sequence in rows(
         feed, "shapes.txt", "shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"
     ):
@@ -247,25 +271,32 @@ def build(feed, log=lambda message: None):
 
     route_stops, route_shapes, destinations = defaultdict(list), defaultdict(list), {}
     for line in sorted(chosen, key=busiest_first):
-        (route_id, direction), (shape, trip) = line, chosen[line]
-        name = names[route_id]
-        ordered = [c for c in sorted(calls[trip]) if c[1] in places]
-        start = next((time for _, _, time in ordered if time is not None), 0)
-        stops, offset = [], 0
-        for sequence, stop, time in ordered:
-            offset = offset if time is None else time - start
-            label, lat, lon = places[stop]
-            stops.append({"id": stop, "name": label, "lat": lat, "lon": lon, "seq": sequence, "t": offset})
-        if stops:
-            route_stops[name].append({"direction": direction, "stops": stops})
+        name, direction = names[line[0]], line[1]
+        for shape in chosen[line]:
+            variant = lines[line][shape]
+            ordered = [c for c in sorted(calls[variant.trip]) if c[1] in places]
+            start = next((time for _, _, time in ordered if time is not None), 0)
+            stops, offset = [], 0
+            for sequence, stop, time in ordered:
+                offset = offset if time is None else time - start
+                label, lat, lon = places[stop]
+                stops.append({"id": stop, "name": label, "lat": lat, "lon": lon, "seq": sequence, "t": offset})
+            line_points = [(lat, lon) for _, lat, lon in sorted(points.get(shape, []))]
+            if not stops or len(line_points) < 2:
+                continue  # the files list the same lines
             destinations.setdefault((name, direction), stops[-1]["name"])
-        line_points = [(lat, lon) for _, lat, lon in sorted(points.get(shape, []))]
-        if len(line_points) > 1:
-            coordinates = [[round(lat, 5), round(lon, 5)] for lat, lon in simplify(line_points)]
-            route_shapes[name].append({"direction": direction, "coordinates": coordinates})
+            to = [stops[-1]["name"]]
+            if variant.headsigns and commonest(variant.headsigns) not in to:
+                to.append(commonest(variant.headsigns))
+            route_stops[name].append({"direction": direction, "stops": stops})
+            route_shapes[name].append({
+                "direction": direction,
+                "to": to,
+                "coordinates": [[round(lat, 5), round(lon, 5)] for lat, lon in simplify(line_points)],
+            })
 
     for key, counts in headsigns.items():
-        destinations[key] = min(counts, key=lambda h: (-counts[h], h))
+        destinations[key] = commonest(counts)
     return {
         "route_lookup.json": lookup,
         "headsign_lookup.json": {f"{name}_{direction}": text for (name, direction), text in destinations.items()},

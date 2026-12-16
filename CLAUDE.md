@@ -165,19 +165,19 @@ python3 -m unittest discover -s scripts -p 'test_*.py'   # the script's tests; C
   server's agency ID.
 - `headsign_lookup.json`: `"<name>_<direction>"` -> the commonest destination.
 - `route_stops.json`: short name -> `[{direction, stops: [{id, name, lat, lon, seq, t}]}]`.
-- `route_shapes.json`: short name -> `[{direction, coordinates: [[lat, lon]]}]`,
-  Douglas-Peucker simplified to 12 m. The server does not serve shapes; these stay bundled.
+- `route_shapes.json`: short name -> `[{direction, to, coordinates: [[lat, lon]]}]`,
+  Douglas-Peucker simplified to 16 m; `to` is the last stop's name and, if different, the
+  headsign. The server does not serve shapes; these stay bundled.
 
-A name that is several GTFS routes (15 names shared by two agencies, and Irish Rail's
-`rail`, which is 14 lines) has one entry per route and direction in both files, the one with
-the most departures first. `RouteFocusModel.pickShape` draws the first one passing within
-300 m of the stop (else the nearest), so Cork's 220 gets Cork's line. Rail lines sharing a
-station (Connolly) still draw the busiest.
+A name and direction can have several lines, the same ones in both files: two agencies' (15
+shared names), Irish Rail's `rail` (14 lines), the branches of one route (Red to Tallaght and
+to Saggart, DART to Howth and to Malahide), or a main line filed with a frequent shuttle. The
+script keeps adding lines until none serves 5% more of the route's journeys (a stop and the
+destination of a departure from it). `[RouteShape].line(direction:to:passing:)` draws the one
+within 300 m of the stop that ends where the header says, else the busiest there, else the
+nearest; `RouteStopService` merges the stops.
 
-Each route and direction is drawn from one trip, so its stops lie on its line: the one whose
-stops serve the most of the route's departures (a full run over a short working, the busier
-branch over the longer one), leaving out rare one-off detours. A branching line therefore
-shows one branch only: the Red line's Saggart (the Belgard shuttles count too), the DART's Howth.
+The data is the NTA's under CC BY 4.0, not MIT; keep the README's credit.
 
 Routes and stops come from the server when possible (`StaticDataStore`, JSON cache in
 `Caches/StaticData`, 7-day TTL, refreshed in the background at launch and on return to

@@ -64,27 +64,46 @@ class BuildTests(unittest.TestCase):
         ]}]})
         # The middle point is on the line between the others, so it goes.
         self.assertEqual(files["route_shapes.json"], {"39A": [
-            {"direction": 0, "coordinates": [[53.01, -6.25], [53.03, -6.25]]}]})
+            {"direction": 0, "to": ["Stop 3", "Ongar"], "coordinates": [[53.01, -6.25], [53.03, -6.25]]}]})
 
     def test_full_route_beats_a_commoner_short_working(self):
         short = [("39A_id", "DAILY", f"s{n}", "City", 0, [1, 2]) for n in range(3)]
         files = builder.build(feed_of(short + [("39A_id", "DAILY", "full", "Ongar", 0, [1, 2, 3, 4])]))
-        self.assertEqual(stop_ids(files["route_stops.json"]["39A"][0]), ["S1", "S2", "S3", "S4"])
+        self.assertEqual([stop_ids(e) for e in files["route_stops.json"]["39A"]], [["S1", "S2", "S3", "S4"]])
         self.assertEqual(files["route_shapes.json"]["39A"][0]["coordinates"][-1], [53.04, -6.25])
         self.assertEqual(files["headsign_lookup.json"]["39A_0"], "City")
 
-    def test_busier_branch_beats_the_longer_one(self):
-        tallaght = [("39A_id", "DAILY", f"t{n}", "Tallaght", 0, [1, 2, 3]) for n in range(2)]
-        files = builder.build(feed_of(tallaght + [("39A_id", "DAILY", "s1", "Saggart", 0, [1, 2, 4, 5])]))
-        self.assertEqual(stop_ids(files["route_stops.json"]["39A"][0]), ["S1", "S2", "S3"])
+    def test_rare_full_run_is_added_to_a_frequent_shuttle(self):
+        """Dublin-Limerick: 337 shuttles from Limerick Junction, a few through trains."""
+        shuttle = [("39A_id", "DAILY", f"s{n}", "Limerick", 0, [5, 6]) for n in range(10)]
+        through = [("39A_id", "DAILY", "full", "Limerick", 0, [1, 2, 3, 4, 5, 6])]  # a tenth as many
+        files = builder.build(feed_of(shuttle + through))
+        self.assertEqual([stop_ids(e) for e in files["route_stops.json"]["39A"]],
+                         [["S5", "S6"], ["S1", "S2", "S3", "S4", "S5", "S6"]])
+        self.assertEqual(len(files["route_shapes.json"]["39A"]), 2)
+
+    def test_both_branches_are_drawn_and_say_where_they_go(self):
+        tallaght = [("39A_id", "DAILY", f"t{n}", "LUAS Tallaght", 0, [1, 2, 3]) for n in range(2)]
+        files = builder.build(feed_of(tallaght + [("39A_id", "DAILY", "s1", "Stop 5", 0, [1, 2, 4, 5])]))
+        self.assertEqual([stop_ids(e) for e in files["route_stops.json"]["39A"]], [["S1", "S2", "S3"], ["S1", "S2", "S4", "S5"]])
+        self.assertEqual([e["to"] for e in files["route_shapes.json"]["39A"]], [["Stop 3", "LUAS Tallaght"], ["Stop 5"]])
+
+    def test_one_through_line_beats_two_halves(self):
+        """Dublin-Athlone and Athlone-Westport pass every stop, but neither takes you from Dublin to Westport."""
+        files = builder.build(feed_of([
+            ("39A_id", "DAILY", "east", "Athlone", 0, [1, 2, 3]),
+            ("39A_id", "DAILY", "west", "Westport", 0, [3, 4, 5]),
+            ("39A_id", "DAILY", "through", "Westport", 0, [1, 2, 3, 4, 5]),
+        ]))
+        self.assertEqual([stop_ids(e) for e in files["route_stops.json"]["39A"]], [["S1", "S2", "S3", "S4", "S5"]])
 
     def test_one_off_detour_and_future_timetable_lose(self):
         for service in ("ONCE", "LATER"):
             files = builder.build(feed_of([
                 ("39A_id", "DAILY", "usual", "Ongar", 0, [1, 2, 3]),
-                ("39A_id", service, "odd", "Ongar", 0, [1, 2, 3, 4, 5, 6]),
+                ("39A_id", service, "odd", "Ongar", 0, [1, 2, 4, 3]),
             ]))
-            self.assertEqual(stop_ids(files["route_stops.json"]["39A"][0]), ["S1", "S2", "S3"], service)
+            self.assertEqual([stop_ids(e) for e in files["route_stops.json"]["39A"]], [["S1", "S2", "S3"]], service)
 
     def test_route_with_nothing_running_yet_is_kept(self):
         files = builder.build(feed_of([("39A_id", "LATER", "t1", "Ongar", 1, [3, 2])]))

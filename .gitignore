@@ -31,6 +31,10 @@ Change Logs/
 # Python bytecode (scripts/)
 __pycache__/
 
+# Replaced by scripts/build_bundled_data.py; may linger in old checkouts
+scripts/build_route_shapes.py
+scripts/build_route_stops.py
+
 # macOS
 .DS_Store
 *.swp
