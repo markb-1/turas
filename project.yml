@@ -33,6 +33,11 @@ targets:
       - name: Add ATS exception for HTTP server
         path: Supporting/add-ats-exception.sh
         basedOnDependencyAnalysis: false
+        # Orders the script after Xcode writes the plist. Without it an
+        # incremental build can write the plist last, dropping the exception:
+        # the app then cannot reach the server.
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
     configFiles:
       Debug: Configuration/Debug.xcconfig
       Release: Configuration/Release.xcconfig
