@@ -86,6 +86,19 @@ final class TurasServerServiceTests: XCTestCase {
         XCTAssertEqual(url.query, "stop_id=C1&route=220&direction=0&agency=5401")
     }
 
+    func testArrivalSourceIsOptional() async throws {
+        func json(_ source: String) -> String {
+            #"{"trip_id": "t", "route": "39A", "delay": 0, "predicted_arrival": "2026-10-10T11:04:00Z", "is_live": false, "is_cancelled": false\#(source)}"#
+        }
+        let body = "[\(json(#", "source": "realtime""#)), \(json("")), \(json(#", "source": "satellite""#))]"
+        StubURLProtocol.stub.set(body: Data(body.utf8))
+
+        let arrivals = try await makeService().fetchArrivals(stopId: "S", route: RouteRef(name: "39A"), direction: 0)
+
+        XCTAssertEqual(arrivals.map(\.reportedSource), [.realtime, nil, nil], "absent or unknown falls back to is_live")
+        XCTAssertEqual(arrivals.map(\.source), [.realtime, .timetable, .timetable])
+    }
+
     func testFetchRoutes() async throws {
         StubURLProtocol.stub.set(body: try Fixture.data("routes"))
 

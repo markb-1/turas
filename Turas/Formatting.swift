@@ -32,6 +32,13 @@ enum DepartureFormatting {
         return time.delay / 60
     }
 
+    /// The same for a route focus arrival. Without the server's source
+    /// (an older server) any delay it sent counts.
+    static func lateMinutes(_ arrival: StopArrival) -> Int? {
+        guard !arrival.isCancelled, arrival.reportedSource != .timetable, arrival.delay >= lateThreshold else { return nil }
+        return arrival.delay / 60
+    }
+
     /// "3 min late".
     static func lateText(minutes: Int) -> String {
         "\(minutes) min late"
@@ -112,8 +119,14 @@ enum ServerErrorText {
                 return "Server error. Retrying..."
             }
         }
-        if (error as NSError).domain == NSURLErrorDomain {
-            return "No internet connection. Check your network."
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
+                return "No internet connection. Check your network."
+            default:
+                // Timed out, refused, ...: the phone may well be online.
+                return "Can't reach Turas. Retrying..."
+            }
         }
         return "Something went wrong. Retrying..."
     }
@@ -126,16 +139,8 @@ enum ServerErrorText {
     }
 }
 
-/// Text shown for arrivals, kept out of the views so it can be tested.
+/// When the shown data was fetched, kept out of the views so it can be tested.
 enum ArrivalFormatting {
-    /// "Due", "1 min", "12 mins".
-    static func minutesText(until date: Date, now: Date) -> String {
-        let minutes = Int(date.timeIntervalSince(now) / 60)
-        if minutes < 1 { return "Due" }
-        if minutes == 1 { return "1 min" }
-        return "\(minutes) mins"
-    }
-
     /// "Updated just now", "Updated 12s ago", "Updated 3 min ago".
     static func updatedText(since date: Date, now: Date) -> String {
         let seconds = max(0, Int(now.timeIntervalSince(date)))
@@ -179,17 +184,26 @@ enum AccessibilityText {
             parts.append("cancelled")
             return parts.joined(separator: ", ")
         }
-        let minutes = Int(arrival.predictedArrival.timeIntervalSince(now) / 60)
+        let minutes = DepartureFormatting.wholeMinutes(until: arrival.predictedArrival, now: now)
         if minutes < 1 {
             parts.append("due now")
         } else {
             parts.append(minutes == 1 ? "in 1 minute" : "in \(minutes) minutes")
         }
-        parts.append(arrival.isLive ? "live" : "scheduled")
-        if arrival.delay >= DepartureFormatting.lateThreshold {
-            parts.append("\(arrival.delay / 60) minutes late") // at least 2, as in the timeline
+        parts.append(source(arrival.source).lowercased())
+        if let late = DepartureFormatting.lateMinutes(arrival) {
+            parts.append("\(late) minutes late") // at least 2, as in the timeline
         }
         return parts.joined(separator: ", ")
+    }
+
+    /// "Live", "Estimated" or "Scheduled", in every list of times.
+    private static func source(_ source: DepartureSource) -> String {
+        switch source {
+        case .live: return "Live"
+        case .realtime: return "Estimated"
+        case .timetable: return "Scheduled"
+        }
     }
 
     /// One label per timeline row: "39A to Ongar from College Green, 90
@@ -206,16 +220,7 @@ enum AccessibilityText {
         guard let first = departure.times.first else {
             return label + "No times."
         }
-        let source: String
-        if first.cancelled {
-            source = "Cancelled"
-        } else {
-            switch first.source {
-            case .live: source = "Live"
-            case .realtime: source = "Estimated"
-            case .timetable: source = "Scheduled"
-            }
-        }
+        let source = first.cancelled ? "Cancelled" : source(first.source)
         var text = label + "\(source), \(minutesPhrase(until: first.at, now: now))"
         if let late = DepartureFormatting.lateMinutes(first) {
             text += ", \(late) minutes late" // at least 2

@@ -191,6 +191,7 @@ actor FakeFocusSource: FocusSource {
     private var arrivals: [StopArrival] = []
     private var luasArrivals: [StopArrival] = []
     private var error: Error?
+    private var vehicleError: Error?
     private(set) var vehicleFetches = 0 {
         didSet { vehicleFetchBox.value = vehicleFetches }
     }
@@ -212,11 +213,14 @@ actor FakeFocusSource: FocusSource {
     func setVehicles(_ vehicles: [Vehicle]) { self.vehicles = vehicles }
     func setArrivals(_ arrivals: [StopArrival]) { self.arrivals = arrivals }
     func setLuasArrivals(_ arrivals: [StopArrival]) { self.luasArrivals = arrivals }
+    /// Fails every call.
     func setError(_ error: Error?) { self.error = error }
+    /// Fails the vehicle calls only.
+    func setVehicleError(_ error: Error?) { self.vehicleError = error }
 
     func fetchVehicles(mode: TransportMode) async throws -> [Vehicle] {
         vehicleFetches += 1
-        if let error { throw error }
+        if let error = error ?? vehicleError { throw error }
         return vehicles.filter { $0.mode == mode }
     }
 
