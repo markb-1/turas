@@ -151,7 +151,9 @@ or `.focus(RouteFocusTarget)`.
 - At accessibility type sizes the mode tabs stack icon over label, and times (and the
   stop view's and route focus's titles) move under the text.
 - `testTimeStylesInLightAndDark` attaches the timeline, stop view and route focus in light
-  and dark, and fails if the simulator ignored the setting (restart it); the stub's bus rows cover live, realtime, late, timetable and cancelled times.
+  and dark, setting the app's own appearance with `TURAS_UITEST_APPEARANCE` (stub runs only;
+  simulators can ignore the device's) and checking the pixels; the stub's bus rows cover live,
+  realtime, late, timetable and cancelled times.
 - Shown times re-format every 5 s (`DepartureFormatting.tick`) against the model's
   clock (`now()`), not the `TimelineView` date, so fresh rows are never formatted late.
 - Time is injected (`AppClock`); tests drive it with `ManualClock` and never sleep. The

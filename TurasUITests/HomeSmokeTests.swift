@@ -273,11 +273,16 @@ final class HomeSmokeTests: XCTestCase {
     /// Stub only: the live server has no guaranteed late or realtime rows.
     func testTimeStylesInLightAndDark() throws {
         try XCTSkipIf(live, "needs the stub's late and realtime rows")
-        defer { XCUIDevice.shared.appearance = .light } // the simulator default; .unspecified is refused
+        // The app sets the appearance itself: simulators can ignore
+        // XCUIDevice's. The pixels are still checked, or the pictures would
+        // prove nothing.
+        func styleSnapshot(_ screen: String, _ appearance: String) {
+            XCTAssertEqual(screenIsDark(), appearance == "dark", "\(screen) is not \(appearance)")
+            snapshot("styles-\(screen)-\(appearance)")
+        }
 
-        for appearance in [XCUIDevice.Appearance.light, .dark] {
-            let suffix = appearance == .dark ? "dark" : "light"
-            XCUIDevice.shared.appearance = appearance
+        for appearance in ["light", "dark"] {
+            app.launchEnvironment["TURAS_UITEST_APPEARANCE"] = appearance
             app.launch()
             grantLocationIfAsked()
 
@@ -287,16 +292,14 @@ final class HomeSmokeTests: XCTestCase {
             XCTAssertTrue(late.label.contains("Live, ") && late.label.contains(", 3 minutes late"), late.label)
             let estimated = element("timeline.row.1|15|0|Clongriffin")
             XCTAssertTrue(estimated.label.contains("Estimated, ") && !estimated.label.contains("late"), estimated.label)
-            // A simulator can ignore the setting; the pictures would then prove nothing.
-            XCTAssertEqual(screenIsDark(), appearance == .dark, "the screen is not \(suffix): restart the simulator")
-            snapshot("styles-timeline-\(suffix)")
+            styleSnapshot("timeline", appearance)
 
             search("College Green")
             firstMatch(prefix: "search.stop.").tap()
             XCTAssertTrue(stopRows.firstMatch.waitForExistence(timeout: timeout))
             let stopLate = element("stop.row.1|15|0|Clongriffin")
             XCTAssertTrue(stopLate.label.contains("Estimated, ") && stopLate.label.contains(", 5 minutes late"), stopLate.label)
-            snapshot("styles-stop-\(suffix)")
+            styleSnapshot("stop", appearance)
 
             element("stop.row.1|39A|0|Ongar").tap()
             XCTAssertTrue(element("focus.panel").waitForExistence(timeout: timeout))
@@ -306,7 +309,7 @@ final class HomeSmokeTests: XCTestCase {
             XCTAssertTrue(live.hasSuffix("live, 3 minutes late"), live)
             XCTAssertTrue(element("focus.arrival.stub-14").label.hasSuffix("estimated"))
             XCTAssertTrue(element("focus.arrival.stub-20").label.hasSuffix("scheduled"))
-            snapshot("styles-focus-\(suffix)")
+            styleSnapshot("focus", appearance)
             app.terminate()
         }
     }

@@ -35,6 +35,13 @@ final class ConfigTests: XCTestCase {
         XCTAssertNotNil(AppDependencies.staticDataCacheDirectory(environment: [:]))
         XCTAssertEqual(AppDependencies.staticDataCacheDirectory(environment: [:]), StaticDataStore.defaultCacheDirectory())
     }
+
+    func testOnlyStubRunsSetTheirAppearance() {
+        XCTAssertEqual(AppDependencies.uiTestColorScheme(["TURAS_UITEST_STUB": "1", "TURAS_UITEST_APPEARANCE": "dark"]), .dark)
+        XCTAssertEqual(AppDependencies.uiTestColorScheme(["TURAS_UITEST_STUB": "1", "TURAS_UITEST_APPEARANCE": "light"]), .light)
+        XCTAssertNil(AppDependencies.uiTestColorScheme(["TURAS_UITEST_STUB": "1"]), "follows the device")
+        XCTAssertNil(AppDependencies.uiTestColorScheme(["TURAS_UITEST_APPEARANCE": "dark"]), "a normal run ignores it")
+    }
 }
 
 /// The manifest Apple reads must ship in the app and say what the code does.
