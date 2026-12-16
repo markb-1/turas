@@ -170,8 +170,9 @@ python3 -m unittest discover -s scripts -p 'test_*.py'   # the script's tests; C
 
 A name that is several GTFS routes (15 names shared by two agencies, and Irish Rail's
 `rail`, which is 14 lines) has one entry per route and direction in both files, the one with
-the most departures first. `RouteFocusModel` draws the first shape of the direction, so the
-other agency's or line's focus shows the wrong line; all the lines are in the file.
+the most departures first. `RouteFocusModel.pickShape` draws the first one passing within
+300 m of the stop (else the nearest), so Cork's 220 gets Cork's line. Rail lines sharing a
+station (Connolly) still draw the busiest.
 
 Each route and direction is drawn from one trip, so its stops lie on its line: the one whose
 stops serve the most of the route's departures (a full run over a short working, the busier

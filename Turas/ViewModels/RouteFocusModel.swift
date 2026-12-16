@@ -205,8 +205,8 @@ final class RouteFocusModel: ObservableObject {
         guard generation == self.generation else { return }
 
         stops = routeStops
-        shape = routeShapes.first { $0.direction == direction }
         highlightedStop = Self.pickStop(requested: requestedStop, in: routeStops, nearestTo: point ?? requestedStop?.coordinate ?? centre)
+        shape = Self.pickShape(in: routeShapes, direction: direction, passing: highlightedStop)
         if headsign == nil {
             let fromList = routes.first { $0.name == route.name && $0.agencyId == route.agencyId }?.headsign(for: direction)
             headsign = fromList ?? headsignLookup["\(route.name)_\(direction)"]
@@ -222,6 +222,20 @@ final class RouteFocusModel: ObservableObject {
             return stops.first { $0.id == requested.id } ?? requested.routeStop
         }
         return stops.min { distance(from: point, to: $0) < distance(from: point, to: $1) }
+    }
+
+    /// How near a stop must be to a line for the line to pass it, in metres
+    /// (a station's line can be a couple of hundred metres from its point).
+    nonisolated static let passingDistance: Double = 300
+
+    /// The line to draw. Shapes are keyed by short name, which two agencies
+    /// (Dublin's and Cork's 220) or several rail lines can share, busiest
+    /// first: take the first one passing the stop, else the nearest to it.
+    nonisolated static func pickShape(in shapes: [RouteShape], direction: Int, passing stop: RouteStop?) -> RouteShape? {
+        let candidates = shapes.filter { $0.direction == direction }
+        guard let stop, candidates.count > 1 else { return candidates.first }
+        let ranked = candidates.map { (shape: $0, metres: GeoUtils.distance(from: stop.coordinate, toLine: $0.clCoordinates)) }
+        return (ranked.first { $0.metres <= passingDistance } ?? ranked.min { $0.metres < $1.metres })?.shape
     }
 
     private nonisolated static func distance(from point: CLLocationCoordinate2D, to stop: RouteStop) -> Double {
