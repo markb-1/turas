@@ -32,7 +32,12 @@ struct SearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(Theme.muted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                // A full-size target without a taller field.
+                .padding(.vertical, -12)
+                .padding(.horizontal, -10)
                 .accessibilityLabel("Clear search text")
             }
             if isActive {
@@ -49,6 +54,9 @@ struct SearchField: View {
         .padding(.vertical, 10)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        // It floats over half a screen of map: the largest sizes leave no
+        // room for the text typed.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .onChange(of: isFocused) { _, focused in
             if focused, !isActive {
                 onBegin()

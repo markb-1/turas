@@ -36,6 +36,18 @@ final class HomeSmokeTests: XCTestCase {
         add(attachment)
     }
 
+    /// Whether the bottom half's background is dark: the average of the
+    /// screenshot's left edge, which is all gutter, at three quarters down.
+    private func screenIsDark() -> Bool {
+        guard let image = app.screenshot().image.cgImage,
+              let strip = image.cropping(to: CGRect(x: 4, y: image.height * 3 / 4, width: 8, height: 8)) else { return false }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        context?.draw(strip, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2]) < 3 * 128
+    }
+
     /// Either the priming card (first launch) or nothing (already decided).
     private func grantLocationIfAsked() {
         let allow = app.buttons["home.priming.allow"]
@@ -275,6 +287,8 @@ final class HomeSmokeTests: XCTestCase {
             XCTAssertTrue(late.label.contains("Live, ") && late.label.contains(", 3 minutes late"), late.label)
             let estimated = element("timeline.row.1|15|0|Clongriffin")
             XCTAssertTrue(estimated.label.contains("Estimated, ") && !estimated.label.contains("late"), estimated.label)
+            // A simulator can ignore the setting; the pictures would then prove nothing.
+            XCTAssertEqual(screenIsDark(), appearance == .dark, "the screen is not \(suffix): restart the simulator")
             snapshot("styles-timeline-\(suffix)")
 
             search("College Green")
@@ -287,6 +301,11 @@ final class HomeSmokeTests: XCTestCase {
             element("stop.row.1|39A|0|Ongar").tap()
             XCTAssertTrue(element("focus.panel").waitForExistence(timeout: timeout))
             XCTAssertTrue(firstMatch(prefix: "focus.arrival.").exists)
+            // The route screen says the same as the row that opened it.
+            let live = element("focus.arrival.stub-2").label
+            XCTAssertTrue(live.hasSuffix("live, 3 minutes late"), live)
+            XCTAssertTrue(element("focus.arrival.stub-14").label.hasSuffix("estimated"))
+            XCTAssertTrue(element("focus.arrival.stub-20").label.hasSuffix("scheduled"))
             snapshot("styles-focus-\(suffix)")
             app.terminate()
         }
@@ -299,5 +318,30 @@ final class HomeSmokeTests: XCTestCase {
         let row = firstRow()
         XCTAssertTrue(row.isHittable, "the row wraps rather than disappearing at the largest size")
         snapshot("timeline-ax")
+        row.tap()
+        XCTAssertTrue(element("focus.panel").waitForExistence(timeout: timeout))
+        _ = element("focus.back").waitForExistence(timeout: timeout)
+        snapshot("focus-ax")
+        app.buttons["focus.back"].tap()
+        search("College Green")
+        firstMatch(prefix: "search.stop.").tap()
+        XCTAssertTrue(element("stop.panel").waitForExistence(timeout: timeout))
+        _ = waitForStopAnswer("the stop view lists departures")
+        snapshot("stop-ax")
+    }
+
+    /// A route that runs inbound only (118, 77X, 126B, ...) opens in the
+    /// direction it runs, with no flip button. Live only: the stub has none.
+    func testOneWayRouteFromSearch() throws {
+        try XCTSkipIf(!live, "needs the server's one-way routes")
+        app.launch()
+        grantLocationIfAsked()
+        _ = firstRow()
+        search("118")
+        firstMatch(prefix: "search.route.1|118").tap()
+        XCTAssertTrue(element("focus.panel").waitForExistence(timeout: timeout))
+        sleep(3)
+        XCTAssertFalse(app.buttons["focus.flip"].exists)
+        snapshot("focus-one-way")
     }
 }

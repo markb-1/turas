@@ -40,6 +40,7 @@ final class ComponentRenderTests: XCTestCase {
         render(CentreMarker(isLifted: true))
         render(StopPin(name: "College Green", showsLabel: true, isHighlighted: true))
         render(ModeTabs(selected: .luas, onSelect: { _ in }))
+        render(ModeTabs(selected: .luas, onSelect: { _ in }).dynamicTypeSize(.accessibility5))
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaceSearch(), clock: ManualClock().appClock)
         render(SearchField(search: search, isActive: true, onBegin: {}, onCancel: {}))
         render(PrimingCard(onAllow: {}, onNotNow: {}))
@@ -122,6 +123,16 @@ final class ComponentRenderTests: XCTestCase {
         XCTAssertEqual(SearchResultsView.stopLabel(near, from: centre), "Stop, Dun Laoghaire SC, Bus, 100 metres")
         let far = StopSearchResult(id: "b", name: "Dun Laoghaire SC", lat: 53.3500, lon: -6.2600, modes: [.bus, .luas])
         XCTAssertEqual(SearchResultsView.stopLabel(far, from: centre), "Stop, Dun Laoghaire SC, Bus, Luas, 1.1 kilometres")
+    }
+
+    func testRouteAndPlaceLabelsSpeakWhatTheRowsShow() {
+        let route = RouteSearchResult(name: "39A", agencyId: "1", agencyName: "Dublin Bus", mode: .bus, headsignOutbound: "Ongar", headsignInbound: "UCD")
+        XCTAssertEqual(SearchResultsView.routeLabel(route), "Route 39A, Dublin Bus, Ongar and UCD")
+        let oneWay = RouteSearchResult(name: "118", agencyId: "1", agencyName: "Dublin Bus", mode: .bus, headsignInbound: "D'Olier Street")
+        XCTAssertEqual(SearchResultsView.routeLabel(oneWay), "Route 118, Dublin Bus, D'Olier Street")
+        XCTAssertEqual(SearchResultsView.placeLabel(PlaceResult(id: "a", name: "Tesco", subtitle: "Baggot Street, Dublin", lat: 53.3, lon: -6.2)),
+                       "Place, Tesco, Baggot Street, Dublin", "which Tesco matters")
+        XCTAssertEqual(SearchResultsView.placeLabel(PlaceResult(id: "b", name: "Howth", subtitle: nil, lat: 53.3, lon: -6.2)), "Place, Howth")
     }
 }
 

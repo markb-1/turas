@@ -20,7 +20,7 @@ struct DepartureCard: View {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     header
-                    TimeStack(times: departure.times, now: now)
+                    TimeStack(times: departure.times, now: now, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {

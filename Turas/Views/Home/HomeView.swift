@@ -62,6 +62,7 @@ struct HomeView: View {
         } label: {
             Image(systemName: "location.fill")
                 .font(.body.weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge) // the icon must fit its circle
                 .foregroundStyle(model.canLocate ? Theme.brand : Theme.muted)
                 .frame(width: 44, height: 44)
                 .background(Theme.card, in: Circle())

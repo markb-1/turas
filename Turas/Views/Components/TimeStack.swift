@@ -7,10 +7,12 @@ import SwiftUI
 struct TimeStack: View {
     let times: [DepartureTime]
     let now: Date
+    /// Leading when the times sit under the destination (large type).
+    var alignment: HorizontalAlignment = .trailing
 
     var body: some View {
         if let first = times.first {
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: alignment, spacing: 2) {
                 HStack(spacing: 4) {
                     if first.source == .live, !first.cancelled {
                         Circle()
