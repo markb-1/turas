@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 @testable import Turas
 
@@ -30,5 +31,15 @@ final class GeoUtilsTests: XCTestCase {
         XCTAssertEqual(GeoUtils.walkingMinutes(metres: 90), 1)
         // 400 m * 1.3 road factor / 1.33 m/s = 391 s = 6 min
         XCTAssertEqual(GeoUtils.walkingMinutes(metres: 400), 6)
+    }
+
+    func testDistanceToLineMeasuresBetweenVertices() {
+        let point = CLLocationCoordinate2D(latitude: 53.35, longitude: -6.26)
+        func at(_ lat: Double, _ lon: Double) -> CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
+        // 0.001 degrees of latitude is 111 m; the vertices are kilometres away.
+        XCTAssertEqual(GeoUtils.distance(from: point, toLine: [at(53.351, -6.30), at(53.351, -6.20)]), 111, accuracy: 1)
+        XCTAssertEqual(GeoUtils.distance(from: point, toLine: [at(53.351, -6.26), at(53.36, -6.26)]), 111, accuracy: 1, "past the end: to the end")
+        XCTAssertEqual(GeoUtils.distance(from: point, toLine: [at(53.351, -6.26)]), 111, accuracy: 1)
+        XCTAssertEqual(GeoUtils.distance(from: point, toLine: []), .infinity)
     }
 }

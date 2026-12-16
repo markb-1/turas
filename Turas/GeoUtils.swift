@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 
 /// Shared geographic utility functions.
@@ -27,6 +28,24 @@ enum GeoUtils {
         let x = dLon * cos(avgLat)
         let y = dLat
         return R * sqrt(x * x + y * y)
+    }
+
+    /// Metres from a point to the nearest part of a line (not just its
+    /// vertices); infinite for an empty line. Flat-earth around the point,
+    /// so accurate where it matters, close to it.
+    static func distance(from point: CLLocationCoordinate2D, toLine line: [CLLocationCoordinate2D]) -> Double {
+        let metresPerDegree = 6_371_000.0 * .pi / 180
+        let east = metresPerDegree * cos(point.latitude * .pi / 180)
+        let flat = line.map { (x: ($0.longitude - point.longitude) * east, y: ($0.latitude - point.latitude) * metresPerDegree) }
+        guard let first = flat.first else { return .infinity }
+        var nearest = hypot(first.x, first.y)
+        for (a, b) in zip(flat, flat.dropFirst()) {
+            let (dx, dy) = (b.x - a.x, b.y - a.y)
+            let lengthSquared = dx * dx + dy * dy
+            let along = lengthSquared > 0 ? min(1, max(0, -(a.x * dx + a.y * dy) / lengthSquared)) : 0
+            nearest = min(nearest, hypot(a.x + along * dx, a.y + along * dy))
+        }
+        return nearest
     }
 
     /// Eight-point compass name ("north", "south-east", ...) for a bearing

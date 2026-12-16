@@ -19,6 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test the bundled data script
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

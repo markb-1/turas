@@ -5,8 +5,8 @@ import os
 ///
 /// An actor that decodes the file once, off the main thread. Routes that
 /// exist under two agencies (e.g. Dublin 220 and Cork 220) have one entry
-/// per agency and direction in the file; they are merged here because the
-/// file is keyed by short name only.
+/// per agency and direction in the file, and so do the branches of a line;
+/// they are merged here because the file is keyed by short name only.
 actor RouteStopService {
     private static let logger = Logger(subsystem: "com.turas", category: "RouteStopService")
     private var stopsByRoute: [String: [RouteStopDirection]]?
@@ -29,11 +29,13 @@ actor RouteStopService {
     }
 
     /// Returns stops for a specific route and direction, merging every
-    /// matching direction entry.
+    /// matching direction entry; a stop on several is listed once.
     func stops(for routeName: String, direction: Int) -> [RouteStop] {
-        stops(for: routeName)
+        var seen: Set<String> = []
+        return stops(for: routeName)
             .filter { $0.direction == direction }
             .flatMap(\.stops)
+            .filter { seen.insert($0.id).inserted }
     }
 
     private func loaded() -> [String: [RouteStopDirection]] {

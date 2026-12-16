@@ -280,11 +280,11 @@ final class RouteFocusModel: ObservableObject {
 
         stopsFailure = failure
         stops = routeStops
-        shape = routeShapes.first { $0.direction == direction }
         highlightedStop = Self.pickStop(requested: requestedStop, in: routeStops, nearestTo: flippedFrom ?? centre)
         if headsign == nil {
             headsign = listed?.headsign(for: direction) ?? headsignLookup["\(route.name)_\(direction)"]
         }
+        shape = routeShapes.line(direction: direction, to: headsign, passing: highlightedStop?.coordinate)
         isLoading = false
     }
 
