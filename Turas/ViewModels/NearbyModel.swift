@@ -126,6 +126,13 @@ final class NearbyModel: ObservableObject {
         refreshTask = nil
     }
 
+    /// While paused: the map will be at `centre` on return, so `resume()`
+    /// fetches there.
+    func returnPlaceChanged(to centre: CLLocationCoordinate2D) {
+        guard !isActive else { return }
+        pendingCentre = centre
+    }
+
     /// Fetches now and restarts the 30 s refresh, for the place the map
     /// settled on if pausing cut its timer short (the camera does not settle
     /// again on return). The old rows and their timestamp stay until the
