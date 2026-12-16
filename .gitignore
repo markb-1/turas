@@ -28,9 +28,8 @@ Configuration/*.xcconfig
 .claude/
 Change Logs/
 
-# Build scripts (dev-only, not needed at runtime)
-scripts/
-Scripts/
+# Python bytecode (scripts/)
+__pycache__/
 
 # macOS
 .DS_Store

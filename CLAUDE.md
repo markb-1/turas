@@ -150,18 +150,33 @@ and direction. A row opens route focus with its own headsign.
 
 ## Bundled data
 
-`Turas/Resources/` holds data pre-processed from the TFI static GTFS feed (the scripts
-are not in the repo):
+`Turas/Resources/*.json` is built from the TFI static GTFS feed by one script (Python 3
+standard library, about a minute; the same zip gives the same bytes). Last built from the
+feed published on 2026-12-14. To refresh it:
 
-- `route_lookup.json`: raw route_id -> short name (412 routes). It predates TFI's current
-  free-form route_ids, so its `5242_`/`5422_` prefixes give the mode but its agency
-  prefixes are not the server's agency IDs and are ignored.
-- `headsign_lookup.json`: `"<name>_<direction>"` -> destination.
+```bash
+curl -o /tmp/gtfs.zip https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip
+python3 scripts/build_bundled_data.py /tmp/gtfs.zip
+python3 -m unittest discover -s scripts -p 'test_*.py'   # the script's tests; CI runs them
+```
+
+- `route_lookup.json`: route_id -> short name. Luas and train IDs get the prefix `5242_` /
+  `5422_`, which is all `TransportMode.from(rawRouteId:)` reads (the mode). It is not the
+  server's agency ID.
+- `headsign_lookup.json`: `"<name>_<direction>"` -> the commonest destination.
 - `route_stops.json`: short name -> `[{direction, stops: [{id, name, lat, lon, seq, t}]}]`.
-  Keyed by name only, so shared names merge both agencies' entries.
 - `route_shapes.json`: short name -> `[{direction, coordinates: [[lat, lon]]}]`,
-  Douglas-Peucker simplified. The server does not serve shapes; these stay bundled.
-  Routes 447 and 448 have stops but no shapes.
+  Douglas-Peucker simplified to 12 m. The server does not serve shapes; these stay bundled.
+
+A name that is several GTFS routes (15 names shared by two agencies, and Irish Rail's
+`rail`, which is 14 lines) has one entry per route and direction in both files, the one with
+the most departures first. `RouteFocusModel` draws the first shape of the direction, so the
+other agency's or line's focus shows the wrong line; all the lines are in the file.
+
+Each route and direction is drawn from one trip, so its stops lie on its line: the one whose
+stops serve the most of the route's departures (a full run over a short working, the busier
+branch over the longer one), leaving out rare one-off detours. A branching line therefore
+shows one branch only: the Red line's Saggart (the Belgard shuttles count too), the DART's Howth.
 
 Routes and stops come from the server when possible (`StaticDataStore`, JSON cache in
 `Caches/StaticData`, 7-day TTL, refreshed in the background at launch and on return to
