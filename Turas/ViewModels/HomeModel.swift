@@ -193,6 +193,11 @@ final class HomeModel: ObservableObject {
         case .notDetermined:
             locationState = .undecided
         case .authorizedWhenInUse, .authorizedAlways:
+            // A recent fix shows the right streets while the new one comes.
+            if let recent = location.userLocation {
+                locationState = .located
+                cameraPosition = .region(MKCoordinateRegion(center: recent, span: Self.homeSpan))
+            }
             Task { await locate(movingCamera: true) }
         default:
             locationState = .cityCentre
@@ -463,11 +468,11 @@ final class HomeModel: ObservableObject {
     // MARK: - Timeline camera
 
     /// Leaving the timeline for the stop view or focus: remember the place
-    /// the rows are for, so coming back resumes a fetch for the place the
+    /// the rows are (or were about to be) for, so coming back resumes a fetch for the place the
     /// map shows.
     private func leaveTimeline() {
         let span = settledSpan ?? cameraPosition.region?.span ?? Self.homeSpan
-        timelineRegion = MKCoordinateRegion(center: nearby.fetchedCentre ?? centre, span: span)
+        timelineRegion = MKCoordinateRegion(center: nearby.pendingCentre ?? nearby.fetchedCentre ?? centre, span: span)
         nearby.pause()
     }
 

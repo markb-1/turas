@@ -148,6 +148,27 @@ final class HomeModelTests: XCTestCase {
         XCTAssertEqual(location.requests, 1, "onAppear runs once")
     }
 
+    func testARecentFixCentresTheMapBeforeTheNewOneArrives() {
+        location.authorizationStatus = .authorizedWhenInUse
+        location.userLocation = collegeGreen
+        let model = makeModel()
+        model.onAppear()
+        assertCentre(model.cameraPosition, is: collegeGreen, "no detour through the city centre")
+        XCTAssertEqual(model.locationState, .located)
+    }
+
+    func testARecentFixStandsWhenTheNewOneFails() async {
+        location.authorizationStatus = .authorizedWhenInUse
+        location.userLocation = collegeGreen
+        location.fix = nil
+        let model = makeModel()
+        model.onAppear()
+        await waitUntil { self.location.requests == 1 }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(model.locationState, .located)
+        assertCentre(model.cameraPosition, is: collegeGreen)
+    }
+
     func testDeniedAtLaunchShowsCityCentre() {
         location.authorizationStatus = .denied
         let model = makeModel()
@@ -584,6 +605,20 @@ final class HomeModelTests: XCTestCase {
         model.closeStop()
         XCTAssertEqual(model.screen, .timeline)
         XCTAssertTrue(model.nearby.hasPendingFetch, "nothing was fetched before the stop view: the timeline fetches where the map is")
+    }
+
+    func testPinTappedJustAfterAPanReturnsToThePannedPlace() async {
+        let model = makeModel()
+        await loadTimeline(model)
+        let panned = CLLocationCoordinate2D(latitude: 53.3500, longitude: -6.2595)
+        model.mapCameraSettled(centre: panned)
+        model.openStop(dameStreetStop) // before the 0.6 s settle fires
+        await waitUntil { model.stop?.status == .loaded }
+        model.closeStop()
+        assertCentre(model.cameraPosition, is: panned)
+        await waitUntil { self.nearbySource.callCount == 2 }
+        let calls = await nearbySource.calls
+        XCTAssertEqual(calls.last?.lat, panned.latitude, "the rows are for the place the map shows")
     }
 
     func testScenePhaseInTheStopViewPausesTheStopNotTheTimeline() async {

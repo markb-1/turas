@@ -12,8 +12,13 @@ import Foundation
 /// step back into main-actor state with `MainActor.assumeIsolated`.
 @MainActor
 final class LocationService: NSObject, ObservableObject {
+    /// The last fix. Starts as the system's own last one when that is recent,
+    /// so a launch need not wait for a new one to show the right place.
     @Published private(set) var userLocation: CLLocationCoordinate2D?
     @Published private(set) var authorizationStatus: CLAuthorizationStatus
+
+    /// How old the system's last fix may be to stand in for a new one.
+    nonisolated static let recentFixAge: TimeInterval = 10 * 60
 
     private let manager: CLLocationManager
 
@@ -30,6 +35,14 @@ final class LocationService: NSObject, ObservableObject {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters // Battery-friendly
+        if Self.isAuthorized(authorizationStatus), let last = manager.location, Self.isRecent(last, now: Date()) {
+            userLocation = last.coordinate
+        }
+    }
+
+    /// Whether a fix is recent and good enough to open the map on.
+    nonisolated static func isRecent(_ location: CLLocation, now: Date) -> Bool {
+        location.horizontalAccuracy >= 0 && now.timeIntervalSince(location.timestamp) < recentFixAge
     }
 
     /// Asks for permission if needed, then returns the user's location once.
