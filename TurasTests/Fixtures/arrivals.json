@@ -6,7 +6,8 @@
     "delay": 120,
     "predicted_arrival": "2026-10-10T11:04:00Z",
     "is_live": true,
-    "is_cancelled": false
+    "is_cancelled": false,
+    "source": "live"
   },
   {
     "trip_id": "5249_12346_1_0",
@@ -15,7 +16,8 @@
     "delay": 0,
     "predicted_arrival": "2026-10-10T11:19:00Z",
     "is_live": false,
-    "is_cancelled": false
+    "is_cancelled": false,
+    "source": "timetable"
   },
   {
     "trip_id": "5249_12347_1_0",
