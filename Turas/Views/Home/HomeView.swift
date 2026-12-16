@@ -241,6 +241,7 @@ private struct HomeMap: View {
             liveCentre = context.region.center
             if !isMapMoving {
                 isMapMoving = true
+                model.mapStartedMoving()
             }
             let close = context.camera.distance < Self.labelDistance
             if close != showsPinLabels {

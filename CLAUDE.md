@@ -143,9 +143,22 @@ or `.focus(RouteFocusTarget)`.
   whose direction the list lacks keeps ⇄ both ways. The walk shows up to 60 minutes; beyond that, the distance.
 - Panning and then leaving (background, pin, row) within the 0.6 s settle keeps the new
   place as `NearbyModel.pendingCentre`; returning fetches it. At launch the map opens on the
-  system's last fix when it is under 10 minutes old. The new fix then moves the map only if
-  the user has not moved it; under an open stop or route it changes where back goes instead
-  (`HomeModel.moveTimeline`). Near me always moves the timeline.
+  system's last fix when it is under 10 minutes old. A fix moves the map only if
+  the user has not panned, zoomed or picked a place since it was asked for (at launch, on
+  "Allow location" or near me); under an open stop or route it changes where back goes instead
+  (`HomeModel.moveTimeline`). MapKit clears the camera position's region on the first pan
+  only, so later ones are counted from `mapStartedMoving`. "Showing city centre" shows only
+  within 300 m of it.
+- Route focus opened from a row lists only the arrivals to the row's destination, plus the
+  row's own trips (`RouteFocusTarget.rowTrips`), which an older server's mixed rows can send
+  elsewhere. It lists everything after ⇄, from search, or when none matches
+  (`RouteFocusModel.upcoming`).
+- Route focus moves the camera once, as soon as its stops are loaded (or a retry finds them),
+  unless the user has moved the map since opening it.
+- A route called "rail" (InterCity and others) shows and speaks as "Train" (`RouteName`). A
+  cancelled first time has "Cancelled" beside it. A missing headsign reads "Destination
+  unknown" in rows (the server already fills in the trip's last stop) and the route's last
+  stop in route focus.
 - Search: when the server gives no answer (`SearchModel.serverFailed`) the list says so with
   Retry; "No matches" means it answered. Queries are cut to 64 characters, the server's limit.
 - At accessibility type sizes the mode tabs stack icon over label, and times (and the

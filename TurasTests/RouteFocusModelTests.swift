@@ -415,6 +415,61 @@ final class RouteFocusModelTests: XCTestCase {
         model.stop()
     }
 
+    // MARK: - Opened from a row: its destination
+
+    private func train(_ id: String, _ headsign: String?, minutes: Int) -> StopArrival {
+        StopArrival(id: id, routeId: "39A", headsign: headsign, delay: 0,
+                    predictedArrival: clock.now.addingTimeInterval(TimeInterval(minutes * 60)), isLive: true, isCancelled: false)
+    }
+
+    private func listed(_ arrivals: [StopArrival], rowTrips: Set<String>, headsign: String? = "Malahide", stop: FocusStop?) async -> RouteFocusModel {
+        let source = FakeFocusSource()
+        await source.setArrivals(arrivals)
+        var target = target(stop: stop, headsign: headsign)
+        target.rowTrips = rowTrips
+        let model = makeModel(target: target, source: source, staticSource: await staticSource(), shapes: [:])
+        await model.start()
+        return model
+    }
+
+    func testARowsScreenListsItsDestinationOnly() async {
+        let howth = (1...6).map { train("h\($0)", "Howth", minutes: $0) }
+        let model = await listed(howth + [train("m1", "Malahide", minutes: 10), train("n", nil, minutes: 12), train("m2", "Malahide", minutes: 25)],
+                                 rowTrips: ["m1", "m2"], stop: FocusStop(outbound[1]))
+        XCTAssertEqual(model.upcoming(now: clock.now).map(\.id), ["m1", "n", "m2"], "not pushed off the list by six Howth trains")
+        await model.flipDirection()
+        XCTAssertEqual(model.upcoming(now: clock.now).count, 9, "after a flip the row no longer says which")
+        model.stop()
+    }
+
+    func testARowsScreenNeverShowsFewerTimesThanTheRow() async {
+        // A server that mixes destinations in a row: "Malahide, 2, 14, 27"
+        // where the 14 goes to Howth.
+        let model = await listed([train("m1", "Malahide", minutes: 2), train("h1", "Howth", minutes: 14), train("h2", "Howth", minutes: 20),
+                                  train("m2", "Malahide", minutes: 27)],
+                                 rowTrips: ["m1", "h1", "m2"], stop: FocusStop(outbound[1]))
+        XCTAssertEqual(model.upcoming(now: clock.now).map(\.id), ["m1", "h1", "m2"], "the row's own times all stay, each with its own destination")
+        model.stop()
+    }
+
+    func testARowsScreenShowsEverythingWhenNoneOfItsDestinationIsLeft() async {
+        let model = await listed([train("m1", "Malahide", minutes: 2), train("h1", "Howth", minutes: 14), train("h2", "Howth", minutes: 20)],
+                                 rowTrips: ["m1", "h1"], stop: FocusStop(outbound[1]))
+        clock.advance(by: 180) // m1 has left
+        XCTAssertEqual(model.upcoming(now: clock.now).map(\.id), ["h1", "h2"])
+        model.stop()
+    }
+
+    func testSearchAndRowsWithoutADestinationListEverything() async {
+        let arrivals = [train("m1", "Malahide", minutes: 2), train("h1", "Howth", minutes: 14)]
+        let searched = await listed(arrivals, rowTrips: [], stop: nil)
+        XCTAssertEqual(searched.upcoming(now: clock.now).count, 2)
+        searched.stop()
+        let nameless = await listed(arrivals, rowTrips: ["m1"], headsign: nil, stop: FocusStop(outbound[1]))
+        XCTAssertEqual(nameless.upcoming(now: clock.now).count, 2)
+        nameless.stop()
+    }
+
     func testStopLineWalksOnlyWalkableDistances() async {
         func line(user: CLLocationCoordinate2D?) async -> String {
             let model = makeModel(target: target(stop: FocusStop(outbound[1])), staticSource: await staticSource(), shapes: [:], userLocation: user)
@@ -428,6 +483,23 @@ final class RouteFocusModelTests: XCTestCase {
         XCTAssertTrue(cork.hasSuffix(" km"), "\(cork): nobody walks from Cork")
         let unknown = await line(user: nil)
         XCTAssertEqual(unknown, "Dame Street · 432 m")
+    }
+
+    func testTitleFallsBackToTheLastStopNeverADirectionNumber() async {
+        func makeNameless(_ staticSource: FakeStaticSource) -> RouteFocusModel {
+            let store = StaticDataStore(source: staticSource, bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
+            return RouteFocusModel(target: target(stop: nil, headsign: nil), centre: centre, userLocation: nil, source: FakeFocusSource(),
+                                   staticData: store, shapes: RouteShapeService(shapes: [:]), clock: clock.appClock, headsignLookup: [:])
+        }
+        let known = makeNameless(await staticSource())
+        XCTAssertEqual(known.title, "Loading route…")
+        await known.start()
+        XCTAssertEqual(known.title, "To Ongar", "the last stop")
+        known.stop()
+        let unknown = makeNameless(FakeStaticSource())
+        await unknown.start()
+        XCTAssertEqual(unknown.title, "Destination unknown")
+        unknown.stop()
     }
 
     func testStopLineSaysSoWhenTheRouteHasNoStops() async {

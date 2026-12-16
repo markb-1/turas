@@ -50,6 +50,31 @@ private actor EmptyStaticSource: StaticDataSource {
     func fetchStops(route: String, agency: String?, direction: Int) async throws -> [RouteStop] { [] }
 }
 
+/// Serves 39A's stops, with an error or a hold first.
+private actor StopsSource: StaticDataSource {
+    static let stop = RouteStop(id: "FAR", name: "Ongar", lat: 53.3990, lon: -6.4350, seq: 1, t: 0)
+    private var error: Error?
+    private var isHeld = false
+    private var waiting: CheckedContinuation<Void, Never>?
+    nonisolated let fetches = AtomicInt()
+
+    func setError(_ error: Error?) { self.error = error }
+    func hold() { isHeld = true }
+    func release() {
+        isHeld = false
+        waiting?.resume()
+        waiting = nil
+    }
+
+    func fetchRoutes(mode: TransportMode) async throws -> [TransitRoute] { [] }
+    func fetchStops(route: String, agency: String?, direction: Int) async throws -> [RouteStop] {
+        fetches.value += 1
+        if isHeld { await withCheckedContinuation { waiting = $0 } }
+        if let error { throw error }
+        return [Self.stop]
+    }
+}
+
 private actor NoPlaces: PlaceSearching {
     func searchPlaces(_ query: String) async throws -> [PlaceResult] { [] }
 }
@@ -68,11 +93,11 @@ final class HomeModelTests: XCTestCase {
     /// The user location each route focus was made with.
     private var focusUserLocations: [CLLocationCoordinate2D?] = []
 
-    private func makeModel(refreshRoutes: HomeModel.RouteRefresh? = nil) -> HomeModel {
+    private func makeModel(refreshRoutes: HomeModel.RouteRefresh? = nil, staticSource: StaticDataSource = EmptyStaticSource()) -> HomeModel {
         let nearby = NearbyModel(source: nearbySource, clock: clock.appClock)
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaces(), clock: clock.appClock)
         let stations = StationStore(source: stationSource)
-        let store = StaticDataStore(source: EmptyStaticSource(), bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
+        let store = StaticDataStore(source: staticSource, bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
         let clock = clock
         let focusSource = focusSource
         let stopSource = stopSource
@@ -271,6 +296,126 @@ final class HomeModelTests: XCTestCase {
         model.goNearMe()
         await drain()
         assertCentre(model.cameraPosition, is: collegeGreen, "the near me button always goes there")
+    }
+
+    /// What the map reports for a drag. The position binding changes only on
+    /// the first one: after that it already holds no region.
+    private func pan(_ model: HomeModel, to place: CLLocationCoordinate2D) {
+        if model.cameraPosition != .automatic { model.cameraPosition = .automatic }
+        model.mapStartedMoving()
+        model.mapCameraSettled(centre: place)
+    }
+
+    private let howth = CLLocationCoordinate2D(latitude: 53.3870, longitude: -6.0650)
+
+    func testPanAfterAllowWinsOverTheFix() async {
+        location.isHeld = true
+        let model = makeModel()
+        model.onAppear()
+        model.allowLocation()
+        await waitUntil { self.location.requests == 1 }
+        pan(model, to: howth)
+        await landFix()
+        XCTAssertEqual(model.cameraPosition, .automatic, "the map stays where the user took it")
+        XCTAssertEqual(model.locationState, .located)
+    }
+
+    func testPlacePickedAfterNearMeWinsOverTheFix() async {
+        let model = await openOnOldFix()
+        await landFix()
+        location.isHeld = true
+        model.goNearMe()
+        await waitUntil { self.location.requests == 2 }
+        model.selectPlaceResult(PlaceResult(id: "h", name: "Howth", subtitle: nil, lat: howth.latitude, lon: howth.longitude))
+        await landFix()
+        assertCentre(model.cameraPosition, is: howth)
+    }
+
+    func testSecondPanAfterNearMeWinsOverTheFix() async {
+        let model = await openOnOldFix()
+        await landFix()
+        pan(model, to: oldPlace)
+        location.isHeld = true
+        model.goNearMe()
+        await waitUntil { self.location.requests == 2 }
+        pan(model, to: howth)
+        await landFix()
+        XCTAssertEqual(model.cameraPosition, .automatic)
+    }
+
+    func testMapStillSlidingWhenNearMeIsTappedIsNotAChoice() async {
+        let model = await openOnOldFix()
+        await landFix()
+        model.cameraPosition = .automatic
+        model.mapStartedMoving()
+        location.isHeld = true
+        model.goNearMe()
+        await waitUntil { self.location.requests == 2 }
+        model.mapCameraSettled(centre: howth) // the flick from before the tap ends
+        await landFix()
+        assertCentre(model.cameraPosition, is: collegeGreen)
+    }
+
+    func testCityCentreNoteOnlyShowsThere() async {
+        location.authorizationStatus = .authorizedWhenInUse
+        location.isHeld = true
+        location.fix = nil
+        let model = makeModel()
+        model.onAppear()
+        await waitUntil { self.location.requests == 1 }
+        pan(model, to: howth)
+        await landFix()
+        XCTAssertEqual(model.locationState, .cityCentre)
+        XCTAssertNil(model.locationNote, "the map shows Howth")
+        model.mapCameraSettled(centre: HomeModel.cityCentre)
+        XCTAssertEqual(model.locationNote, "Showing city centre")
+    }
+
+    // MARK: - The route screen's camera
+
+    private let route39A = RouteSearchResult(name: "39A", agencyId: "1", agencyName: "Dublin Bus", mode: .bus, headsignOutbound: "Ongar", headsignInbound: "UCD")
+
+    func testRouteCameraMovesWithTheStopsNotTheVehicles() async {
+        let model = makeModel(staticSource: StopsSource())
+        await focusSource.holdVehicles()
+        model.selectRouteResult(route39A)
+        await waitUntil { self.focusSource.vehicleFetchCount == 1 }
+        await drain()
+        assertCentre(model.cameraPosition, is: StopsSource.stop.coordinate, "the vehicles are still out")
+        pan(model, to: howth)
+        await focusSource.releaseVehicles()
+        await waitUntil { self.clock.sleeperCount == 1 }
+        await drain()
+        XCTAssertEqual(model.cameraPosition, .automatic, "and their answer does not undo a pan")
+        model.closeFocus()
+    }
+
+    func testRouteCameraMovesWhenARetryFindsTheStops() async throws {
+        let source = StopsSource()
+        await source.setError(URLError(.timedOut))
+        let model = makeModel(staticSource: source)
+        model.selectRouteResult(route39A)
+        let focus = try XCTUnwrap(model.focus)
+        await waitUntil { focus.errorMessage != nil && self.clock.sleeperCount == 1 }
+        assertCentre(model.cameraPosition, is: HomeModel.cityCentre)
+        await source.setError(nil)
+        await focus.refresh()
+        assertCentre(model.cameraPosition, is: StopsSource.stop.coordinate)
+        model.closeFocus()
+    }
+
+    func testRouteCameraLeavesAPanMadeWhileTheStopsLoad() async {
+        let source = StopsSource()
+        await source.hold()
+        let model = makeModel(staticSource: source)
+        model.selectRouteResult(route39A)
+        await waitUntil { source.fetches.value == 1 }
+        pan(model, to: howth)
+        await source.release()
+        await waitUntil { self.clock.sleeperCount == 1 }
+        await drain()
+        XCTAssertEqual(model.cameraPosition, .automatic)
+        model.closeFocus()
     }
 
     func testFixThatNeverComesLeavesAnOpenStop() async {
@@ -523,7 +668,8 @@ final class HomeModelTests: XCTestCase {
         let row = model.nearby.departures[0]
 
         model.openFocus(departure: row)
-        let expected = RouteFocusTarget(route: row.routeRef, mode: .bus, direction: 0, headsign: "Ongar", stop: FocusStop(SampleData.collegeGreen))
+        let expected = RouteFocusTarget(route: row.routeRef, mode: .bus, direction: 0, headsign: "Ongar", stop: FocusStop(SampleData.collegeGreen),
+                                        rowTrips: Set(row.times.map(\.tripId)))
         XCTAssertEqual(model.screen, .focus(expected))
         let focus = try XCTUnwrap(model.focus)
         await waitUntil("focus loaded") { !focus.isLoading }
@@ -636,7 +782,8 @@ final class HomeModelTests: XCTestCase {
 
         model.openFocus(departure: row)
         let expected = RouteFocusTarget(route: row.routeRef, mode: .bus, direction: 1, headsign: "Ballinteer",
-                                        stop: FocusStop(id: dameStreetStop.id, name: "Dame Street", lat: dameStreetStop.lat, lon: dameStreetStop.lon))
+                                        stop: FocusStop(id: dameStreetStop.id, name: "Dame Street", lat: dameStreetStop.lat, lon: dameStreetStop.lon),
+                                        rowTrips: Set(row.times.map(\.tripId)))
         XCTAssertEqual(model.screen, .focus(expected))
         XCTAssertTrue(model.stop === stop, "the stop view waits under focus (its back button says Back to stop)")
         await waitUntil("focus polling") { self.focusSource.arrivalFetchCount == 1 }

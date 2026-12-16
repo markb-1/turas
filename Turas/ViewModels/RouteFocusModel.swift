@@ -48,6 +48,8 @@ struct RouteFocusTarget: Hashable, Sendable {
     /// The stop to highlight; nil (from a route search result) means the
     /// stop on the route nearest the map centre.
     let stop: FocusStop?
+    /// The trips whose times the opened row showed; empty from search.
+    var rowTrips: Set<String> = []
 }
 
 /// One route, direction and stop: the line (bundled shape), the stops, the
@@ -84,6 +86,9 @@ final class RouteFocusModel: ObservableObject {
     private let centre: CLLocationCoordinate2D
     /// For the walking time; HomeModel keeps it up to date.
     @Published var userLocation: CLLocationCoordinate2D?
+    /// Called once, as soon as there is a stop to show (and its line):
+    /// after the first load, or the retry that finds one.
+    var onStopFound: (() -> Void)?
     private let target: RouteFocusTarget
     private var requestedStop: FocusStop?
     /// Where the user was before a flip; nil until then.
@@ -155,6 +160,12 @@ final class RouteFocusModel: ObservableObject {
         return minutes <= Self.maxWalkingMinutes ? minutes : nil
     }
 
+    /// "To Ongar": the headsign, else the route's last stop.
+    var title: String {
+        if let headsign, !headsign.isEmpty { return "To \(headsign)" }
+        return isLoading ? "Loading route…" : NearbyDeparture.unknownDestination
+    }
+
     /// "Dame Street · 4 min walk", or with the distance from the user (too
     /// far to walk) or from the map centre (no location).
     var stopLine: String {
@@ -169,6 +180,23 @@ final class RouteFocusModel: ObservableObject {
             return "\(stop.name) · \(DepartureFormatting.distanceText(metres: metres))"
         }
         return stop.name
+    }
+
+    /// The arrivals to list, without the departed ones. Opened from a row
+    /// and not flipped, only those to the row's destination (or with none
+    /// given), so another branch cannot push them off the list. The row's own
+    /// trips stay wherever they go: a server that does not split rows by
+    /// destination can put other branches' times in one, and the screen must
+    /// not show fewer than the row did. All of them when none matches.
+    func upcoming(now: Date) -> [StopArrival] {
+        let all = Upcoming.arrivals(arrivals, now: now)
+        guard requestedStop != nil, let destination = target.headsign, !destination.isEmpty else { return all }
+        let matching = Set(all.filter { arrival in
+            guard let headsign = arrival.headsign, !headsign.isEmpty else { return true }
+            return DestinationMatch(headsign, destination) == .same
+        }.map(\.id))
+        guard !matching.isEmpty else { return all }
+        return all.filter { matching.contains($0.id) || target.rowTrips.contains($0.id) }
     }
 
     /// What the panel says in place of times when none is left to show.
@@ -282,10 +310,14 @@ final class RouteFocusModel: ObservableObject {
         stops = routeStops
         highlightedStop = Self.pickStop(requested: requestedStop, in: routeStops, nearestTo: flippedFrom ?? centre)
         if headsign == nil {
-            headsign = listed?.headsign(for: direction) ?? headsignLookup["\(route.name)_\(direction)"]
+            headsign = listed?.headsign(for: direction) ?? headsignLookup["\(route.name)_\(direction)"] ?? routeStops.last?.name
         }
         shape = routeShapes.line(direction: direction, to: headsign, passing: highlightedStop?.coordinate)
         isLoading = false
+        if highlightedStop != nil {
+            onStopFound?()
+            onStopFound = nil
+        }
     }
 
     /// A one-way route (77X, 126B, ...) opens in the direction it runs and

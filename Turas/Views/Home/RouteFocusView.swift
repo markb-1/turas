@@ -64,7 +64,7 @@ struct RouteFocusView: View {
 
     private var titles: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(focus.headsign.map { "To \($0)" } ?? "Direction \(focus.direction)")
+            Text(focus.title)
                 .font(.body)
                 .foregroundStyle(Theme.ink)
                 .accessibilityAddTraits(.isHeader)
@@ -94,7 +94,7 @@ struct RouteFocusView: View {
     private var arrivalsSection: some View {
         TimelineView(.periodic(from: .now, by: DepartureFormatting.tick)) { _ in
             let now = focus.now()
-            let upcoming = focus.isLoading ? [] : Array(Upcoming.arrivals(focus.arrivals, now: now).prefix(6))
+            let upcoming = focus.isLoading ? [] : Array(focus.upcoming(now: now).prefix(6))
             // A stack: TimelineView would overlay its content's rows otherwise.
             VStack(spacing: Theme.cardSpacing) {
                 ForEach(upcoming) { arrival in
@@ -136,7 +136,7 @@ struct RouteFocusView: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(arrival.headsign.map { "To \($0)" } ?? "To \(focus.headsign ?? "Direction \(focus.direction)")")
+                Text(arrival.headsign.map { "To \($0)" } ?? focus.title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.ink)
                     .strikethrough(arrival.isCancelled)

@@ -55,7 +55,12 @@ final class HomeModel: ObservableObject {
 
     @Published private(set) var screen: Screen = .timeline
     @Published private(set) var mode: TransportMode = .bus
-    @Published var cameraPosition: MapCameraPosition = .region(MKCoordinateRegion(center: HomeModel.cityCentre, span: HomeModel.homeSpan))
+    @Published var cameraPosition: MapCameraPosition = .region(MKCoordinateRegion(center: HomeModel.cityCentre, span: HomeModel.homeSpan)) {
+        didSet {
+            // MapKit clears the region on the user's first pan or zoom.
+            if cameraPosition.region == nil, oldValue.region != nil { userMovedMap() }
+        }
+    }
     @Published private(set) var locationState: LocationState = .undecided
     /// Where the camera last settled.
     @Published private(set) var centre: CLLocationCoordinate2D = HomeModel.cityCentre
@@ -78,9 +83,12 @@ final class HomeModel: ObservableObject {
     private var settledSpan: MKCoordinateSpan?
     /// Where closing the stop view or route focus puts the camera.
     private var timelineRegion: MKCoordinateRegion?
-    /// The user chose the place the timeline shows, so a late fix leaves it.
-    /// Kept here once the camera has moved on to a stop, a route or back.
-    private var choseTimelinePlace = false
+    /// Times the user has moved the map, on any screen. Compared with the
+    /// count when something slow began: a move made since wins over it.
+    private var mapMoves = 0
+    /// Times the user has chosen the timeline's place: a pan or zoom of it,
+    /// or a place result.
+    private var timelineChoices = 0
     private var hasAppeared = false
     private var isLocating = false
     private var cancellables: Set<AnyCancellable> = []
@@ -132,10 +140,14 @@ final class HomeModel: ObservableObject {
 
     var locationNote: String? {
         switch locationState {
-        case .cityCentre: return "Showing city centre"
+        case .cityCentre: return isAtCityCentre ? "Showing city centre" : nil
         case .off: return "Location is off"
         case .undecided, .located: return nil
         }
+    }
+
+    private var isAtCityCentre: Bool {
+        NearbyModel.distance(centre, Self.cityCentre) < TransportMode.bus.nearbyRadiusMetres
     }
 
     /// Whether the near-me button can do anything (when undecided, it
@@ -203,7 +215,7 @@ final class HomeModel: ObservableObject {
                 locationState = .located
                 cameraPosition = .region(MKCoordinateRegion(center: recent, span: Self.homeSpan))
             }
-            Task { await locate(.unlessMoved) }
+            locateMovingMap()
         default:
             locationState = .cityCentre
         }
@@ -234,6 +246,20 @@ final class HomeModel: ObservableObject {
         }
     }
 
+    /// The map camera started to move. With no region in the position it is
+    /// the user: the model always sets one. (The position does not change
+    /// again for a second pan.)
+    func mapStartedMoving() {
+        if cameraPosition.region == nil { userMovedMap() }
+    }
+
+    private func userMovedMap() {
+        mapMoves += 1
+        if screen == .timeline || screen == .search {
+            timelineChoices += 1
+        }
+    }
+
     /// The map camera stopped moving. In route focus the camera follows the
     /// route, and in the stop view the stop, so the timeline is left alone.
     func mapCameraSettled(centre: CLLocationCoordinate2D, span: MKCoordinateSpan? = nil) {
@@ -250,7 +276,7 @@ final class HomeModel: ObservableObject {
 
     /// "Allow location" on the priming card: shows the iOS prompt.
     func allowLocation() {
-        Task { await locate(.always) }
+        locateMovingMap()
     }
 
     /// "Not now" on the priming card.
@@ -262,36 +288,27 @@ final class HomeModel: ObservableObject {
     /// The near-me button: back to the user's location (asking first if
     /// authorisation is still undecided).
     func goNearMe() {
-        Task { await locate(.always) }
+        locateMovingMap()
     }
 
     /// Back in the foreground: a fresh fix for the stop view's distance and
     /// route focus's walking time. Never prompts, and the map stays put.
     private func refreshLocation() {
         guard Self.isAuthorised(location.authorizationStatus), !isLocating else { return }
-        Task { await locate(.never) }
+        Task { await locate(movingMapIfChoicesAre: nil) }
     }
 
-    /// Whether a fix moves the timeline's map to the user.
-    private enum MapMove {
-        /// The user asked for it.
-        case always
-        /// The launch fix: not once the user has chosen a place.
-        case unlessMoved
-        case never
-    }
-
-    /// Whether the user panned, zoomed or picked the timeline's place. The
-    /// position binding holds a region only until the user moves the map.
-    private var hasChosenTimelinePlace: Bool {
-        choseTimelinePlace || (timelineRegion == nil && cameraPosition.region == nil)
+    /// Asks for a fix and moves the timeline there, unless the user chooses
+    /// another place from now until it lands.
+    private func locateMovingMap() {
+        let choices = timelineChoices
+        Task { await locate(movingMapIfChoicesAre: choices) }
     }
 
     /// Puts the timeline at `coordinate`. Under a stop or route the map stays
     /// on it, and this is where back goes.
     private func moveTimeline(to coordinate: CLLocationCoordinate2D) {
         let region = MKCoordinateRegion(center: coordinate, span: Self.homeSpan)
-        choseTimelinePlace = false
         if timelineRegion != nil {
             timelineRegion = region
             nearby.returnPlaceChanged(to: coordinate)
@@ -300,20 +317,22 @@ final class HomeModel: ObservableObject {
         }
     }
 
-    /// Asks for a fix. Without one, a first answer falls back to the city
-    /// centre; any other state keeps the map where it is.
-    private func locate(_ move: MapMove) async {
+    /// Asks for a fix, moving the timeline to it only if `timelineChoices` is
+    /// still `choices` (nil: never). Without a fix, a first answer falls back
+    /// to the city centre if the user has not chosen a place; any other state
+    /// keeps the map where it is.
+    private func locate(movingMapIfChoicesAre choices: Int?) async {
         isLocating = true
         defer { isLocating = false }
         let wasUndecided = locationState == .undecided
         if let coordinate = await location.requestLocation() {
             locationState = .located
-            if move == .always || (move == .unlessMoved && !hasChosenTimelinePlace) {
+            if choices == timelineChoices {
                 moveTimeline(to: coordinate)
             }
         } else if wasUndecided || locationState == .undecided {
             locationState = .cityCentre
-            if !hasChosenTimelinePlace {
+            if timelineChoices == 0 {
                 moveTimeline(to: Self.cityCentre)
             }
         }
@@ -334,7 +353,7 @@ final class HomeModel: ObservableObject {
             // Turned back on in Settings: refresh the fix, leave the map.
             // (A prompt answered from allowLocation or goNearMe is handled there.)
             if (locationState == .off || locationState == .cityCentre), !isLocating {
-                Task { await locate(.never) }
+                Task { await locate(movingMapIfChoicesAre: nil) }
             }
         @unknown default:
             break
@@ -392,7 +411,7 @@ final class HomeModel: ObservableObject {
     private func fly(to coordinate: CLLocationCoordinate2D) {
         search.clear()
         screen = .timeline
-        choseTimelinePlace = true
+        timelineChoices += 1
         cameraPosition = .region(MKCoordinateRegion(center: coordinate, span: Self.homeSpan))
     }
 
@@ -449,14 +468,15 @@ final class HomeModel: ObservableObject {
 
     /// A timeline or stop view row: focus on its route, direction and stop.
     func openFocus(departure: NearbyDeparture) {
+        let trips = Set(departure.times.map(\.tripId))
         if let stop {
             let target = RouteFocusTarget(route: departure.routeRef, mode: stop.target.mode, direction: departure.direction,
-                                          headsign: departure.headsign, stop: stop.focusStop)
+                                          headsign: departure.headsign, stop: stop.focusStop, rowTrips: trips)
             openFocus(target, centre: stop.target.coordinate)
         } else {
             let focusStop = nearby.result?.stop(withId: departure.stopId).map(FocusStop.init)
             openFocus(RouteFocusTarget(route: departure.routeRef, mode: mode, direction: departure.direction,
-                                       headsign: departure.headsign, stop: focusStop), centre: centre)
+                                       headsign: departure.headsign, stop: focusStop, rowTrips: trips), centre: centre)
         }
     }
 
@@ -474,11 +494,12 @@ final class HomeModel: ObservableObject {
         focusCancellable = model.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         focus = model
         screen = .focus(target)
-        Task { [weak self] in
-            await model.start()
-            guard let self, self.focus === model, let region = model.focusRegion else { return }
+        let moves = mapMoves
+        model.onStopFound = { [weak self, weak model] in
+            guard let self, let model, self.focus === model, self.mapMoves == moves, let region = model.focusRegion else { return }
             self.cameraPosition = .region(region)
         }
+        Task { await model.start() }
     }
 
     /// Back chevron or swipe down: the stop view when focus came from it,
@@ -507,7 +528,6 @@ final class HomeModel: ObservableObject {
     /// the rows are (or were about to be) for, so coming back resumes a
     /// fetch for the place the map shows.
     private func leaveTimeline() {
-        choseTimelinePlace = hasChosenTimelinePlace
         let span = settledSpan ?? cameraPosition.region?.span ?? Self.homeSpan
         timelineRegion = MKCoordinateRegion(center: nearby.pendingCentre ?? nearby.fetchedCentre ?? centre, span: span)
         nearby.pause()
