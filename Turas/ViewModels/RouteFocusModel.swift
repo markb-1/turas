@@ -185,15 +185,15 @@ final class RouteFocusModel: ObservableObject {
     /// The arrivals to list, without the departed ones. Opened from a row
     /// and not flipped, only those to the row's destination (or with none
     /// given), so another branch cannot push them off the list. The row's own
-    /// trips stay wherever they go: a server that does not split rows by
-    /// destination can put other branches' times in one, and the screen must
+    /// trips stay wherever they go: an older server (a rollback) can put
+    /// other branches' times in one row, and the screen must
     /// not show fewer than the row did. All of them when none matches.
     func upcoming(now: Date) -> [StopArrival] {
         let all = Upcoming.arrivals(arrivals, now: now)
         guard requestedStop != nil, let destination = target.headsign, !destination.isEmpty else { return all }
         let matching = Set(all.filter { arrival in
             guard let headsign = arrival.headsign, !headsign.isEmpty else { return true }
-            return DestinationMatch(headsign, destination) == .same
+            return headsign == destination // the server spells both the same
         }.map(\.id))
         guard !matching.isEmpty else { return all }
         return all.filter { matching.contains($0.id) || target.rowTrips.contains($0.id) }

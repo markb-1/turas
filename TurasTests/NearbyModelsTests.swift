@@ -48,7 +48,7 @@ final class NearbyModelsTests: XCTestCase {
     }
 
     func testRowIdentityIncludesHeadsign() throws {
-        // The Luas splits one route and direction by destination: two rows
+        // The server splits one route and direction by destination: two rows
         // share route and direction and differ only in headsign.
         let json = Data("""
         {"stops": [], "departures": [

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The bottom panel for one stop: back, the stop's name and "Stop 7602 ·
-/// 240 m", then one row per route and direction leaving it, soonest
+/// 240 m", then one row per route and destination leaving it, soonest
 /// first, with the same live, late and cancelled states as the timeline.
 struct StopView: View {
     @ObservedObject var stop: StopModel
