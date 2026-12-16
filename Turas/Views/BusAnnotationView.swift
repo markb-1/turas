@@ -16,7 +16,7 @@ struct BusAnnotationView: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Text(routeId)
+            Text(RouteName.display(routeId))
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(Theme.badgeTextColor(mode: mode, route: routeId))
 

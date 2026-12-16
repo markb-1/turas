@@ -19,6 +19,8 @@ final class SearchModel: ObservableObject {
 
     static let debounce: Duration = .milliseconds(250)
     static let groupLimit = 8
+    /// The longest query the server accepts.
+    static let maxQueryLength = 64
 
     /// The text in the search field. Setting it schedules a search.
     @Published var query = "" {
@@ -27,6 +29,9 @@ final class SearchModel: ObservableObject {
     @Published private(set) var results = Results.none
     /// True from the first keystroke until results (or nothing) arrive.
     @Published private(set) var isSearching = false
+    /// The last search got no answer from the server, so missing stops and
+    /// routes mean nothing.
+    @Published private(set) var serverFailed = false
     @Published private(set) var mode: TransportMode
 
     private let source: SearchSource
@@ -51,6 +56,11 @@ final class SearchModel: ObservableObject {
         queryChanged()
     }
 
+    /// Searches for the same text again (the Retry button).
+    func retry() {
+        queryChanged()
+    }
+
     /// Back to the timeline: no text, no results, nothing pending.
     func clear() {
         query = ""
@@ -68,9 +78,10 @@ final class SearchModel: ObservableObject {
         task = nil
         generation += 1
         let generation = generation
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxQueryLength))
         guard !text.isEmpty else {
             results = .none
+            serverFailed = false
             isSearching = false
             return
         }
@@ -105,6 +116,7 @@ final class SearchModel: ObservableObject {
                 routes: Array((response?.routes ?? []).prefix(Self.groupLimit)),
                 places: Array(placeResults.filter(Self.isInIreland).prefix(Self.groupLimit))
             )
+            self.serverFailed = response == nil
             self.isSearching = false
         }
     }

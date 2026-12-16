@@ -39,6 +39,9 @@ final class NearbyModel: ObservableObject {
     private let clock: AppClock
     /// The centre the current rows (or the in-flight request) are for.
     private(set) var fetchedCentre: CLLocationCoordinate2D?
+    /// Where the camera settled when the rows are not for it yet: the settle
+    /// timer is running, or was cut short by `pause()`.
+    private(set) var pendingCentre: CLLocationCoordinate2D?
     private var settleTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var generation = 0
@@ -68,13 +71,16 @@ final class NearbyModel: ObservableObject {
         settleTask?.cancel()
         settleTask = nil
         guard isActive else { return }
+        pendingCentre = nil
         if let fetchedCentre, Self.distance(fetchedCentre, centre) < Self.settleDistance {
             return
         }
+        pendingCentre = centre
         let clock = clock
         settleTask = Task { [weak self] in
             guard (try? await clock.sleep(Self.settleDelay)) != nil, let self, !Task.isCancelled else { return }
             self.settleTask = nil
+            self.pendingCentre = nil
             self.beginFetching(centre: centre)
         }
     }
@@ -120,13 +126,23 @@ final class NearbyModel: ObservableObject {
         refreshTask = nil
     }
 
-    /// Fetches now and restarts the 30 s refresh. The old rows and their
-    /// timestamp stay until the fetch lands.
+    /// While paused: the map will be at `centre` on return, so `resume()`
+    /// fetches there.
+    func returnPlaceChanged(to centre: CLLocationCoordinate2D) {
+        guard !isActive else { return }
+        pendingCentre = centre
+    }
+
+    /// Fetches now and restarts the 30 s refresh, for the place the map
+    /// settled on if pausing cut its timer short (the camera does not settle
+    /// again on return). The old rows and their timestamp stay until the
+    /// fetch lands.
     func resume() {
         guard !isActive else { return }
         isActive = true
-        if let fetchedCentre {
-            beginFetching(centre: fetchedCentre)
+        if let centre = pendingCentre ?? fetchedCentre {
+            pendingCentre = nil
+            beginFetching(centre: centre)
         }
     }
 

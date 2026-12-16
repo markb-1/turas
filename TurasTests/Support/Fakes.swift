@@ -191,6 +191,9 @@ actor FakeFocusSource: FocusSource {
     private var arrivals: [StopArrival] = []
     private var luasArrivals: [StopArrival] = []
     private var error: Error?
+    private var vehicleError: Error?
+    private var holdsVehicles = false
+    private var heldVehicles: CheckedContinuation<Void, Never>?
     private(set) var vehicleFetches = 0 {
         didSet { vehicleFetchBox.value = vehicleFetches }
     }
@@ -212,11 +215,25 @@ actor FakeFocusSource: FocusSource {
     func setVehicles(_ vehicles: [Vehicle]) { self.vehicles = vehicles }
     func setArrivals(_ arrivals: [StopArrival]) { self.arrivals = arrivals }
     func setLuasArrivals(_ arrivals: [StopArrival]) { self.luasArrivals = arrivals }
+    /// Fails every call.
     func setError(_ error: Error?) { self.error = error }
+    /// Fails the vehicle calls only.
+    func setVehicleError(_ error: Error?) { self.vehicleError = error }
+    /// Holds the next vehicle call until `releaseVehicles()`.
+    func holdVehicles() { holdsVehicles = true }
+    func releaseVehicles() {
+        holdsVehicles = false
+        heldVehicles?.resume()
+        heldVehicles = nil
+    }
 
     func fetchVehicles(mode: TransportMode) async throws -> [Vehicle] {
         vehicleFetches += 1
-        if let error { throw error }
+        if holdsVehicles {
+            holdsVehicles = false
+            await withCheckedContinuation { heldVehicles = $0 }
+        }
+        if let error = error ?? vehicleError { throw error }
         return vehicles.filter { $0.mode == mode }
     }
 

@@ -103,18 +103,31 @@ actor StaticDataStore {
 
     /// Ordered stops for a route in one direction.
     func stops(for route: RouteRef, direction: Int) async -> [RouteStop] {
-        if let stops = await serverStops(for: route, direction: direction), !stops.isEmpty {
-            return stops
-        }
-        if let stale = readCache([RouteStop].self, file: Self.stopsFile(route, direction)), !stale.value.isEmpty {
-            return stale.value
-        }
-        return await bundledStops.stops(for: route.name, direction: direction)
+        await loadStops(for: route, direction: direction).stops
     }
 
-    /// Stops from memory, a fresh disk cache or the server; nil when none of
-    /// those has them.
-    private func serverStops(for route: RouteRef, direction: Int) async -> [RouteStop]? {
+    /// The same, with why there are none: the server's failure when neither
+    /// the cache nor the bundle could stand in, nil when it answered.
+    func loadStops(for route: RouteRef, direction: Int) async -> (stops: [RouteStop], failure: Error?) {
+        var failure: Error?
+        do {
+            if let stops = try await serverStops(for: route, direction: direction), !stops.isEmpty {
+                return (stops, nil)
+            }
+        } catch {
+            Self.logger.warning("Stops for \(route.name) failed: \(error.localizedDescription)")
+            failure = error
+        }
+        if let stale = readCache([RouteStop].self, file: Self.stopsFile(route, direction)), !stale.value.isEmpty {
+            return (stale.value, nil)
+        }
+        let bundled = await bundledStops.stops(for: route.name, direction: direction)
+        return (bundled, bundled.isEmpty ? failure : nil)
+    }
+
+    /// Stops from memory, a fresh disk cache or the server; nil when the
+    /// server has none.
+    private func serverStops(for route: RouteRef, direction: Int) async throws -> [RouteStop]? {
         let file = Self.stopsFile(route, direction)
         if let stops = stopsByKey[file] {
             return stops
@@ -123,16 +136,11 @@ actor StaticDataStore {
             stopsByKey[file] = cached.value
             return cached.value
         }
-        do {
-            let stops = try await source.fetchStops(route: route.name, agency: route.agencyId, direction: direction)
-            guard !stops.isEmpty else { return nil }
-            stopsByKey[file] = stops
-            writeCache(stops, file: file)
-            return stops
-        } catch {
-            Self.logger.warning("Stops for \(route.name) failed: \(error.localizedDescription)")
-            return nil
-        }
+        let stops = try await source.fetchStops(route: route.name, agency: route.agencyId, direction: direction)
+        guard !stops.isEmpty else { return nil }
+        stopsByKey[file] = stops
+        writeCache(stops, file: file)
+        return stops
     }
 
     // MARK: - Bundled fallback

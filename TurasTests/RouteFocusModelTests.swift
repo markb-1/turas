@@ -12,6 +12,8 @@ private actor FakeStaticSource: StaticDataSource {
     private var stops: [String: [RouteStop]] = [:]
     private var routes: [TransportMode: [TransitRoute]] = [:]
     private var holds: [String: Duration] = [:]
+    private var error: Error?
+    private(set) var stopFetches = 0
     /// Fetches that have reached a hold, readable without awaiting.
     nonisolated var heldCount: Int { heldBox.value }
     private nonisolated let heldBox = AtomicInt()
@@ -24,6 +26,9 @@ private actor FakeStaticSource: StaticDataSource {
         self.stops["\(route)|\(direction)"] = stops
     }
 
+    /// Fails every stops fetch.
+    func setError(_ error: Error?) { self.error = error }
+
     func setRoutes(_ routes: [TransportMode: [TransitRoute]]) { self.routes = routes }
 
     /// Holds the next stops fetch for `route` and `direction` for `delay` of test-clock time.
@@ -34,6 +39,8 @@ private actor FakeStaticSource: StaticDataSource {
     func fetchRoutes(mode: TransportMode) async throws -> [TransitRoute] { routes[mode] ?? [] }
 
     func fetchStops(route: String, agency: String?, direction: Int) async throws -> [RouteStop] {
+        stopFetches += 1
+        if let error { throw error }
         let key = "\(route)|\(direction)"
         if let delay = holds.removeValue(forKey: key), let clock {
             heldBox.value += 1
@@ -207,7 +214,303 @@ final class RouteFocusModelTests: XCTestCase {
         XCTAssertEqual(request?.stopId, "B2")
     }
 
+    func testFlipClearsTheOldDirectionsTimesUntilTheNewOnesArrive() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([arrival("outbound", minutes: 4)])
+        await source.setVehicles([vehicle("v0", route: "39A", direction: 0)])
+        let model = makeModel(target: target(stop: FocusStop(outbound[1])), source: source,
+                              staticSource: await staticSource(), shapes: ["39A": [shape0, shape1]])
+        await model.start()
+        XCTAssertEqual(model.arrivals.map(\.id), ["outbound"])
+
+        // The inbound answer fails: "To UCD" must not head the outbound times.
+        await source.setError(URLError(.timedOut))
+        await model.flipDirection()
+        XCTAssertEqual(model.direction, 1)
+        XCTAssertEqual(model.arrivals, [])
+        XCTAssertEqual(model.vehicles, [])
+        XCTAssertNil(model.lastUpdated)
+        XCTAssertNotNil(model.errorMessage)
+        model.stop()
+    }
+
+    /// About 25 routes (118, 77X, 126B, ...) run one way only, half of them
+    /// inbound; a search result always asks for outbound.
+    func testSearchedOneWayRouteOpensInTheDirectionItRuns() async {
+        let staticSource = FakeStaticSource()
+        await staticSource.setStops(inbound, route: "39A", direction: 1)
+        await staticSource.setRoutes([.bus: [TransitRoute(name: "39A", agencyId: "1", headsignInbound: "UCD", directions: [1])]])
+        let source = FakeFocusSource()
+        let store = StaticDataStore(source: staticSource, bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
+        await store.refreshRoutesIfStale()
+        let model = RouteFocusModel(
+            target: target(stop: nil, headsign: nil), centre: centre, userLocation: nil, source: source,
+            staticData: store, shapes: RouteShapeService(shapes: ["39A": [shape1]]), clock: clock.appClock, headsignLookup: [:]
+        )
+        await model.start()
+        XCTAssertEqual(model.direction, 1)
+        XCTAssertEqual(model.headsign, "UCD")
+        XCTAssertEqual(model.highlightedStop?.id, "A2")
+        XCTAssertEqual(model.shape?.direction, 1)
+        let request = await source.lastArrivalRequest
+        XCTAssertEqual(request?.direction, 1)
+
+        XCTAssertFalse(model.canFlip, "there is no other direction")
+        await model.flipDirection()
+        XCTAssertEqual(model.direction, 1)
+        model.stop()
+    }
+
+    func testARowsDirectionIsKeptWhateverTheRouteListSays() async {
+        // The row came from the server just now; the cached list may be a week old.
+        let staticSource = await staticSource()
+        await staticSource.setRoutes([.bus: [TransitRoute(name: "39A", agencyId: "1", directions: [1])]])
+        let store = StaticDataStore(source: staticSource, bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
+        await store.refreshRoutesIfStale()
+        let model = RouteFocusModel(
+            target: target(stop: FocusStop(outbound[1])), centre: centre, userLocation: nil, source: FakeFocusSource(),
+            staticData: store, shapes: RouteShapeService(shapes: [:]), clock: clock.appClock, headsignLookup: [:]
+        )
+        await model.start()
+        XCTAssertEqual(model.direction, 0)
+        XCTAssertTrue(model.canFlip, "the list is wrong about this route")
+        await model.flipDirection()
+        XCTAssertEqual(model.direction, 1)
+        XCTAssertTrue(model.canFlip, "the way back to the row's own direction")
+        await model.flipDirection()
+        XCTAssertEqual(model.direction, 0)
+        model.stop()
+    }
+
     // MARK: - Refreshing
+
+    func testTimesStillShowWhenOnlyTheVehiclesFail() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([arrival("a1", minutes: 4)])
+        await source.setVehicleError(TurasServerError.httpError(statusCode: 500))
+        let model = makeModel(target: target(stop: nil), source: source, staticSource: await staticSource(), shapes: [:])
+        await model.start()
+        XCTAssertEqual(model.arrivals.map(\.id), ["a1"])
+        XCTAssertEqual(model.lastUpdated, clock.now)
+        XCTAssertNil(model.errorMessage)
+        model.stop()
+    }
+
+    func testOldVehiclesLeaveTheMapWhenTheirFetchesKeepFailing() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([arrival("a1", minutes: 20)])
+        await source.setVehicles([vehicle("v0", route: "39A", direction: 0)])
+        let model = makeModel(target: target(stop: nil), source: source, staticSource: await staticSource(), shapes: [:])
+        await model.start()
+        model.stop()
+        await source.setVehicleError(URLError(.timedOut))
+        clock.advance(by: 60)
+        await model.refresh()
+        XCTAssertEqual(model.vehicles.map(\.id), ["v0"], "one missed poll is no reason to blank the map")
+        clock.advance(by: 120)
+        await model.refresh()
+        XCTAssertEqual(model.vehicles, [], "a three minute old position under \"Updated just now\" is wrong")
+        XCTAssertEqual(model.arrivals.map(\.id), ["a1"])
+    }
+
+    func test429IsSilent() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([arrival("a1", minutes: 4)])
+        let model = makeModel(target: target(stop: nil), source: source, staticSource: await staticSource(), shapes: [:])
+        await model.start()
+        await source.setError(TurasServerError.httpError(statusCode: 429))
+        await model.refresh()
+        XCTAssertNil(model.errorMessage, "the next tick retries; the user never sees a rate limit")
+        XCTAssertEqual(model.arrivals.map(\.id), ["a1"])
+        model.stop()
+    }
+
+    func testARateLimitIsSaidWhenThereIsNothingElseToShow() async {
+        let source = FakeFocusSource()
+        await source.setError(TurasServerError.httpError(statusCode: 429))
+        let model = makeModel(target: target(stop: nil), source: source, staticSource: await staticSource(), shapes: [:])
+        await model.start()
+        XCTAssertEqual(model.emptyState(now: clock.now), .failed("Too many requests. Retrying..."), "not \"Loading times…\" for 30 s")
+
+        await source.setError(nil)
+        await source.setArrivals([arrival("a1", minutes: 4)])
+        await model.refresh()
+        await source.setError(TurasServerError.httpError(statusCode: 429))
+        await model.flipDirection()
+        XCTAssertEqual(model.emptyState(now: clock.now), .failed("Too many requests. Retrying..."))
+        model.stop()
+    }
+
+    func testNoUpcomingTimesIsOnlySaidAfterAGoodRefresh() async {
+        for error: Error in [URLError(.notConnectedToInternet), TurasServerError.httpError(statusCode: 429)] {
+            let source = FakeFocusSource()
+            await source.setArrivals([arrival("a1", minutes: 1)])
+            let model = makeModel(target: target(stop: nil), source: source, staticSource: await staticSource(), shapes: [:])
+            await model.start()
+            model.stop()
+            clock.advance(by: 120) // a1 has left
+            await source.setError(error)
+            await model.refresh()
+            XCTAssertEqual(model.emptyState(now: clock.now), .failed(ServerErrorText.message(for: error)), "buses may well be coming")
+
+            await source.setError(nil)
+            await source.setArrivals([])
+            await model.refresh()
+            XCTAssertEqual(model.emptyState(now: clock.now), .noTimes)
+            clock.advance(by: 3600)
+            XCTAssertEqual(model.emptyState(now: clock.now), .loading, "an hour in the background: that answer is no longer news")
+        }
+    }
+
+    func testTimesDoNotWaitForSlowVehicles() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([arrival("a1", minutes: 4)])
+        await source.setVehicles([vehicle("v0", route: "39A", direction: 0)])
+        await source.holdVehicles()
+        let model = makeModel(target: target(stop: nil), source: source, staticSource: await staticSource(), shapes: [:])
+        let start = Task { await model.start() }
+        await waitUntil { source.vehicleFetchCount == 1 && source.arrivalFetchCount == 1 }
+        await waitUntil("times shown while the vehicles are out") { model.arrivals.map(\.id) == ["a1"] }
+        XCTAssertEqual(model.vehicles, [])
+        await source.releaseVehicles()
+        await start.value
+        XCTAssertEqual(model.vehicles.map(\.id), ["v0"])
+        model.stop()
+    }
+
+    func testFailedStopsAreAFailureAndAreTriedAgain() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([arrival("a1", minutes: 4)])
+        let staticSource = await staticSource()
+        await staticSource.setError(URLError(.notConnectedToInternet))
+        // The vehicles answer: the stops' own failure is what counts.
+        let model = makeModel(target: target(stop: nil), source: source, staticSource: staticSource, shapes: [:])
+        await model.start()
+        let offline = "No internet connection. Check your network."
+        XCTAssertEqual(model.errorMessage, offline)
+        XCTAssertEqual(model.emptyState(now: clock.now), .failed(offline))
+        XCTAssertNotEqual(model.stopLine, "No stops found for this route", "nobody answered that")
+        XCTAssertNil(model.lastUpdated)
+        let fetches = await staticSource.stopFetches
+        XCTAssertEqual(fetches, 1, "the first load is not repeated at once")
+
+        await staticSource.setError(nil)
+        await model.refresh()
+        XCTAssertEqual(model.highlightedStop?.id, "A")
+        XCTAssertEqual(model.arrivals.map(\.id), ["a1"])
+        XCTAssertNil(model.errorMessage)
+        model.stop()
+    }
+
+    func testStopsRetriedAfterAFlipAreTheOnesNearTheOldStop() async {
+        let staticSource = await staticSource()
+        let model = makeModel(target: target(stop: FocusStop(outbound[2])), staticSource: staticSource, shapes: [:])
+        await model.start()
+        await staticSource.setError(URLError(.timedOut))
+        await model.flipDirection()
+        XCTAssertNil(model.highlightedStop)
+        await staticSource.setError(nil)
+        await model.refresh()
+        XCTAssertEqual(model.highlightedStop?.id, "C2", "opposite Christchurch, not the map centre")
+        model.stop()
+    }
+
+    // MARK: - Opened from a row: its destination
+
+    private func train(_ id: String, _ headsign: String?, minutes: Int) -> StopArrival {
+        StopArrival(id: id, routeId: "39A", headsign: headsign, delay: 0,
+                    predictedArrival: clock.now.addingTimeInterval(TimeInterval(minutes * 60)), isLive: true, isCancelled: false)
+    }
+
+    private func listed(_ arrivals: [StopArrival], rowTrips: Set<String>, headsign: String? = "Malahide", stop: FocusStop?) async -> RouteFocusModel {
+        let source = FakeFocusSource()
+        await source.setArrivals(arrivals)
+        var target = target(stop: stop, headsign: headsign)
+        target.rowTrips = rowTrips
+        let model = makeModel(target: target, source: source, staticSource: await staticSource(), shapes: [:])
+        await model.start()
+        return model
+    }
+
+    func testARowsScreenListsItsDestinationOnly() async {
+        let howth = (1...6).map { train("h\($0)", "Howth", minutes: $0) }
+        let model = await listed(howth + [train("m1", "Malahide", minutes: 10), train("n", nil, minutes: 12), train("m2", "Malahide", minutes: 25)],
+                                 rowTrips: ["m1", "m2"], stop: FocusStop(outbound[1]))
+        XCTAssertEqual(model.upcoming(now: clock.now).map(\.id), ["m1", "n", "m2"], "not pushed off the list by six Howth trains")
+        await model.flipDirection()
+        XCTAssertEqual(model.upcoming(now: clock.now).count, 9, "after a flip the row no longer says which")
+        model.stop()
+    }
+
+    func testARowsScreenNeverShowsFewerTimesThanTheRow() async {
+        // A server that mixes destinations in a row: "Malahide, 2, 14, 27"
+        // where the 14 goes to Howth.
+        let model = await listed([train("m1", "Malahide", minutes: 2), train("h1", "Howth", minutes: 14), train("h2", "Howth", minutes: 20),
+                                  train("m2", "Malahide", minutes: 27)],
+                                 rowTrips: ["m1", "h1", "m2"], stop: FocusStop(outbound[1]))
+        XCTAssertEqual(model.upcoming(now: clock.now).map(\.id), ["m1", "h1", "m2"], "the row's own times all stay, each with its own destination")
+        model.stop()
+    }
+
+    func testARowsScreenShowsEverythingWhenNoneOfItsDestinationIsLeft() async {
+        let model = await listed([train("m1", "Malahide", minutes: 2), train("h1", "Howth", minutes: 14), train("h2", "Howth", minutes: 20)],
+                                 rowTrips: ["m1", "h1"], stop: FocusStop(outbound[1]))
+        clock.advance(by: 180) // m1 has left
+        XCTAssertEqual(model.upcoming(now: clock.now).map(\.id), ["h1", "h2"])
+        model.stop()
+    }
+
+    func testSearchAndRowsWithoutADestinationListEverything() async {
+        let arrivals = [train("m1", "Malahide", minutes: 2), train("h1", "Howth", minutes: 14)]
+        let searched = await listed(arrivals, rowTrips: [], stop: nil)
+        XCTAssertEqual(searched.upcoming(now: clock.now).count, 2)
+        searched.stop()
+        let nameless = await listed(arrivals, rowTrips: ["m1"], headsign: nil, stop: FocusStop(outbound[1]))
+        XCTAssertEqual(nameless.upcoming(now: clock.now).count, 2)
+        nameless.stop()
+    }
+
+    func testStopLineWalksOnlyWalkableDistances() async {
+        func line(user: CLLocationCoordinate2D?) async -> String {
+            let model = makeModel(target: target(stop: FocusStop(outbound[1])), staticSource: await staticSource(), shapes: [:], userLocation: user)
+            await model.start()
+            defer { model.stop() }
+            return model.stopLine
+        }
+        let near = await line(user: centre)
+        XCTAssertEqual(near, "Dame Street · 7 min walk")
+        let cork = await line(user: CLLocationCoordinate2D(latitude: 51.8985, longitude: -8.4756))
+        XCTAssertTrue(cork.hasSuffix(" km"), "\(cork): nobody walks from Cork")
+        let unknown = await line(user: nil)
+        XCTAssertEqual(unknown, "Dame Street · 432 m")
+    }
+
+    func testTitleFallsBackToTheLastStopNeverADirectionNumber() async {
+        func makeNameless(_ staticSource: FakeStaticSource) -> RouteFocusModel {
+            let store = StaticDataStore(source: staticSource, bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
+            return RouteFocusModel(target: target(stop: nil, headsign: nil), centre: centre, userLocation: nil, source: FakeFocusSource(),
+                                   staticData: store, shapes: RouteShapeService(shapes: [:]), clock: clock.appClock, headsignLookup: [:])
+        }
+        let known = makeNameless(await staticSource())
+        XCTAssertEqual(known.title, "Loading route…")
+        await known.start()
+        XCTAssertEqual(known.title, "To Ongar", "the last stop")
+        known.stop()
+        let unknown = makeNameless(FakeStaticSource())
+        await unknown.start()
+        XCTAssertEqual(unknown.title, "Destination unknown")
+        unknown.stop()
+    }
+
+    func testStopLineSaysSoWhenTheRouteHasNoStops() async {
+        let model = makeModel(target: target(stop: nil), staticSource: FakeStaticSource(), shapes: [:])
+        XCTAssertEqual(model.stopLine, "Finding a stop…")
+        await model.start()
+        XCTAssertEqual(model.stopLine, "No stops found for this route")
+        XCTAssertNil(model.errorMessage, "the server answered")
+        XCTAssertEqual(model.emptyState(now: clock.now), .noStops, "\"at this stop\" means nothing without one")
+        model.stop()
+    }
 
     func testRefreshesEvery30SecondsAndStopsOnStop() async {
         let source = FakeFocusSource()

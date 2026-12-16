@@ -2,7 +2,7 @@ import Foundation
 
 /// A route as the server identifies it: a short name plus the agency that
 /// runs it. Short names alone are ambiguous (220 is both Dublin Bus and Bus
-/// Éireann). `agencyId` is the prefix of the GTFS route_id, e.g. "5249".
+/// Éireann). `agencyId` is the GTFS `agency_id` the server reports, e.g. "1".
 ///
 /// A nil agency means "not known": the server then picks the agency running
 /// the most trips under that name.

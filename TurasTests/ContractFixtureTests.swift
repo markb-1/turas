@@ -42,8 +42,12 @@ final class ContractFixtureTests: XCTestCase {
 
         XCTAssertEqual(arrivals[0], StopArrival(
             id: "5249_12345_1_0", routeId: "39A", headsign: "Ongar", delay: 120,
-            predictedArrival: elevenUTC.addingTimeInterval(4 * 60), isLive: true, isCancelled: false
+            predictedArrival: elevenUTC.addingTimeInterval(4 * 60), isLive: true, isCancelled: false,
+            reportedSource: .live
         ))
+        XCTAssertEqual(arrivals[1].reportedSource, .timetable)
+        XCTAssertNil(arrivals[2].reportedSource, "optional on the wire")
+        XCTAssertEqual(arrivals[2].source, .timetable, "is_live decides without it")
         XCTAssertFalse(arrivals[1].isLive, "scheduled (ghost) arrival")
         XCTAssertEqual(arrivals[1].predictedArrival, elevenUTC.addingTimeInterval(19 * 60))
         XCTAssertTrue(arrivals[2].isCancelled)

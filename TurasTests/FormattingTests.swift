@@ -4,14 +4,6 @@ import XCTest
 final class FormattingTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_791_630_000)
 
-    func testMinutesText() {
-        XCTAssertEqual(ArrivalFormatting.minutesText(until: now.addingTimeInterval(30), now: now), "Due")
-        // The oldest time still shown (Upcoming drops anything older).
-        XCTAssertEqual(ArrivalFormatting.minutesText(until: now.addingTimeInterval(-30), now: now), "Due")
-        XCTAssertEqual(ArrivalFormatting.minutesText(until: now.addingTimeInterval(65), now: now), "1 min")
-        XCTAssertEqual(ArrivalFormatting.minutesText(until: now.addingTimeInterval(12 * 60 + 5), now: now), "12 mins")
-    }
-
     func testUpdatedText() {
         XCTAssertEqual(ArrivalFormatting.updatedText(since: now, now: now.addingTimeInterval(2)), "Updated just now")
         XCTAssertEqual(ArrivalFormatting.updatedText(since: now, now: now.addingTimeInterval(12)), "Updated 12s ago")
@@ -39,15 +31,26 @@ final class FormattingTests: XCTestCase {
 
     func testRouteAndStopLabels() {
         XCTAssertEqual(AccessibilityText.route(name: "39A"), "Route 39A")
+        XCTAssertEqual(AccessibilityText.route(name: "rail", operatorName: "Irish Rail"), "Train, Irish Rail", "GTFS's name for an InterCity")
+        XCTAssertEqual(AccessibilityText.vehicle(mode: .train, routeId: "rail", bearing: nil), "Train")
+        XCTAssertEqual(RouteName.display("rail"), "Train")
+        XCTAssertEqual(RouteName.display("DART"), "DART")
         XCTAssertEqual(AccessibilityText.route(name: "220", operatorName: "Bus Éireann"), "Route 220, Bus Éireann")
         XCTAssertEqual(AccessibilityText.stop(name: "Parnell Square"), "Stop, Parnell Square")
     }
 
     func testArrivalLabel() {
-        func arrival(in seconds: TimeInterval, live: Bool = true, cancelled: Bool = false, delay: Int = 0, headsign: String? = "Ongar") -> StopArrival {
+        func arrival(in seconds: TimeInterval, live: Bool = true, source: DepartureSource? = nil, cancelled: Bool = false, delay: Int = 0, headsign: String? = "Ongar") -> StopArrival {
             StopArrival(id: "t", routeId: "39A", headsign: headsign, delay: delay,
-                        predictedArrival: now.addingTimeInterval(seconds), isLive: live, isCancelled: cancelled)
+                        predictedArrival: now.addingTimeInterval(seconds), isLive: live, isCancelled: cancelled, reportedSource: source)
         }
+        // With the server's source: the timeline's words.
+        XCTAssertEqual(AccessibilityText.arrival(arrival(in: 600, source: .live), now: now), "To Ongar, in 10 minutes, live")
+        XCTAssertEqual(AccessibilityText.arrival(arrival(in: 600, live: false, source: .realtime, delay: 180), now: now),
+                       "To Ongar, in 10 minutes, estimated, 3 minutes late")
+        XCTAssertEqual(AccessibilityText.arrival(arrival(in: 600, live: false, source: .timetable, delay: 180), now: now),
+                       "To Ongar, in 10 minutes, scheduled", "a timetable time has no delay to report")
+        // Without it (an older server): is_live decides.
         XCTAssertEqual(AccessibilityText.arrival(arrival(in: 5 * 60 + 10), now: now), "To Ongar, in 5 minutes, live")
         XCTAssertEqual(AccessibilityText.arrival(arrival(in: 70, live: false), now: now), "To Ongar, in 1 minute, scheduled")
         XCTAssertEqual(AccessibilityText.arrival(arrival(in: 20, delay: 180), now: now), "To Ongar, due now, live, 3 minutes late")
@@ -136,6 +139,33 @@ final class FormattingTests: XCTestCase {
         XCTAssertEqual(DepartureFormatting.lateText(minutes: 3), "3 min late")
     }
 
+    func testArrivalSourceAndLateness() {
+        func arrival(live: Bool, source: DepartureSource?, delay: Int = 180, cancelled: Bool = false) -> StopArrival {
+            StopArrival(id: "t", routeId: "39A", headsign: nil, delay: delay, predictedArrival: now,
+                        isLive: live, isCancelled: cancelled, reportedSource: source)
+        }
+        XCTAssertEqual(arrival(live: false, source: .realtime).source, .realtime)
+        XCTAssertEqual(arrival(live: true, source: .timetable).source, .timetable, "the server's word wins")
+        XCTAssertEqual(arrival(live: true, source: nil).source, .live)
+        XCTAssertEqual(arrival(live: false, source: nil).source, .timetable)
+
+        XCTAssertEqual(DepartureFormatting.lateMinutes(arrival(live: false, source: .realtime)), 3)
+        XCTAssertNil(DepartureFormatting.lateMinutes(arrival(live: false, source: .timetable)))
+        XCTAssertEqual(DepartureFormatting.lateMinutes(arrival(live: false, source: nil)), 3, "an older server's delay is still worth saying")
+        XCTAssertNil(DepartureFormatting.lateMinutes(arrival(live: true, source: .live, delay: 119)))
+        XCTAssertNil(DepartureFormatting.lateMinutes(arrival(live: true, source: .live, cancelled: true)))
+    }
+
+    func testDepartureLabelWithoutARouteNameOrDestination() {
+        func row(_ route: String, _ headsign: String?) -> NearbyDeparture {
+            NearbyDeparture(route: route, agencyId: "1", direction: 0, headsign: headsign, stopId: "S", distanceM: 90,
+                            times: [DepartureTime(tripId: "t", at: now.addingTimeInterval(130), delay: 0, source: .realtime, cancelled: true)])
+        }
+        XCTAssertEqual(AccessibilityText.departure(row("rail", "Westport"), stopName: nil, now: now), "Train to Westport. Cancelled, 2 minutes.")
+        XCTAssertEqual(AccessibilityText.departure(row("46A", nil), stopName: "College Green", now: now),
+                       "46A, destination unknown, from College Green, 90 metres. Cancelled, 2 minutes.")
+    }
+
     func testDistanceAndWalkText() {
         XCTAssertEqual(DepartureFormatting.distanceText(metres: 90), "90 m")
         XCTAssertEqual(DepartureFormatting.distanceText(metres: 999), "999 m")
@@ -202,7 +232,7 @@ final class FormattingTests: XCTestCase {
         let noHeadsign = NearbyDeparture(route: "Green", agencyId: "10000", direction: 1, headsign: nil, stopId: "L", distanceM: 40, times: [time(3)])
         XCTAssertEqual(
             AccessibilityText.departure(noHeadsign, stopName: "Abbey Street", now: now),
-            "Green to Direction 1 from Abbey Street, 40 metres. Live, 3 minutes."
+            "Green, destination unknown, from Abbey Street, 40 metres. Live, 3 minutes."
         )
         XCTAssertEqual(
             AccessibilityText.departure(row([time(2), time(14), time(27)]), stopName: nil, now: now),
@@ -231,6 +261,10 @@ final class FormattingTests: XCTestCase {
         }
         XCTAssertEqual(ServerErrorText.message(for: TurasServerError.invalidURL), "Server error. Retrying...")
         XCTAssertEqual(ServerErrorText.message(for: URLError(.notConnectedToInternet)), "No internet connection. Check your network.")
+        XCTAssertEqual(ServerErrorText.message(for: URLError(.networkConnectionLost)), "No internet connection. Check your network.")
+        for code in [URLError.timedOut, .cannotConnectToHost, .cannotFindHost, .secureConnectionFailed] {
+            XCTAssertEqual(ServerErrorText.message(for: URLError(code)), "Can't reach Turas. Retrying...", "the phone is online; the server did not answer")
+        }
         XCTAssertEqual(ServerErrorText.message(for: NSError(domain: "other", code: 1)), "Something went wrong. Retrying...")
         XCTAssertTrue(ServerErrorText.isCancellation(CancellationError()))
         XCTAssertTrue(ServerErrorText.isCancellation(URLError(.cancelled)))

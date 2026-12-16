@@ -48,6 +48,8 @@ struct RouteFocusTarget: Hashable, Sendable {
     /// The stop to highlight; nil (from a route search result) means the
     /// stop on the route nearest the map centre.
     let stop: FocusStop?
+    /// The trips whose times the opened row showed; empty from search.
+    var rowTrips: Set<String> = []
 }
 
 /// One route, direction and stop: the line (bundled shape), the stops, the
@@ -73,6 +75,8 @@ final class RouteFocusModel: ObservableObject {
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var errorMessage: String?
     @Published private(set) var isLoading = true
+    /// False for a route the server lists in this direction only.
+    @Published private(set) var canFlip = true
 
     private let source: FocusSource
     private let staticData: StaticDataStore
@@ -80,9 +84,20 @@ final class RouteFocusModel: ObservableObject {
     private let clock: AppClock
     private let headsignLookup: [String: String]
     private let centre: CLLocationCoordinate2D
-    private let userLocation: CLLocationCoordinate2D?
+    /// For the walking time; HomeModel keeps it up to date.
+    @Published var userLocation: CLLocationCoordinate2D?
+    /// Called once, as soon as there is a stop to show (and its line):
+    /// after the first load, or the retry that finds one.
+    var onStopFound: (() -> Void)?
     private let target: RouteFocusTarget
     private var requestedStop: FocusStop?
+    /// Where the user was before a flip; nil until then.
+    private var flippedFrom: CLLocationCoordinate2D?
+    /// Why there are no stops, when the server did not answer.
+    private var stopsFailure: Error?
+    /// A rate limit since the last good answer, said only when there are no
+    /// times to show.
+    @Published private var rateLimitMessage: String?
     private var refreshTask: Task<Void, Never>?
     private var generation = 0
     /// Between `start()` and `stop()`.
@@ -123,10 +138,86 @@ final class RouteFocusModel: ObservableObject {
     /// The time arrivals are formatted against (the injected clock).
     func now() -> Date { clock.now() }
 
-    /// Minutes to walk from the user's location to the highlighted stop.
-    var walkingMinutes: Int? {
+    /// How long the last vehicles stay on the map while their fetches fail:
+    /// after that a bus is streets away from where it is drawn.
+    nonisolated static let maxVehicleAge: TimeInterval = 2 * 60
+    private var vehiclesUpdated: Date?
+
+    /// The longest walk worth naming; further away the distance says more.
+    nonisolated static let maxWalkingMinutes = 60
+
+    /// Metres from the user's location to the highlighted stop.
+    var distanceFromUser: Double? {
         guard let userLocation, let stop = highlightedStop else { return nil }
-        return GeoUtils.walkingMinutes(metres: Self.distance(from: userLocation, to: stop))
+        return Self.distance(from: userLocation, to: stop)
+    }
+
+    /// Minutes to walk from the user's location to the highlighted stop;
+    /// nil when nobody would.
+    var walkingMinutes: Int? {
+        guard let metres = distanceFromUser else { return nil }
+        let minutes = GeoUtils.walkingMinutes(metres: metres)
+        return minutes <= Self.maxWalkingMinutes ? minutes : nil
+    }
+
+    /// "To Ongar": the headsign, else the route's last stop.
+    var title: String {
+        if let headsign, !headsign.isEmpty { return "To \(headsign)" }
+        return isLoading ? "Loading route…" : NearbyDeparture.unknownDestination
+    }
+
+    /// "Dame Street · 4 min walk", or with the distance from the user (too
+    /// far to walk) or from the map centre (no location).
+    var stopLine: String {
+        guard let stop = highlightedStop else {
+            if isLoading { return "Finding a stop…" }
+            return stopsFailure == nil ? "No stops found for this route" : "Couldn't load the stops"
+        }
+        if let walkingMinutes {
+            return "\(stop.name) · \(DepartureFormatting.walkText(minutes: walkingMinutes))"
+        }
+        if let metres = distanceFromUser.map({ Int($0.rounded()) }) ?? distanceFromCentre {
+            return "\(stop.name) · \(DepartureFormatting.distanceText(metres: metres))"
+        }
+        return stop.name
+    }
+
+    /// The arrivals to list, without the departed ones. Opened from a row
+    /// and not flipped, only those to the row's destination (or with none
+    /// given), so another branch cannot push them off the list. The row's own
+    /// trips stay wherever they go: an older server (a rollback) can put
+    /// other branches' times in one row, and the screen must
+    /// not show fewer than the row did. All of them when none matches.
+    func upcoming(now: Date) -> [StopArrival] {
+        let all = Upcoming.arrivals(arrivals, now: now)
+        guard requestedStop != nil, let destination = target.headsign, !destination.isEmpty else { return all }
+        let matching = Set(all.filter { arrival in
+            guard let headsign = arrival.headsign, !headsign.isEmpty else { return true }
+            return headsign == destination // the server spells both the same
+        }.map(\.id))
+        guard !matching.isEmpty else { return all }
+        return all.filter { matching.contains($0.id) || target.rowTrips.contains($0.id) }
+    }
+
+    /// What the panel says in place of times when none is left to show.
+    enum EmptyState: Equatable {
+        case loading
+        /// The server answered: nothing is coming at this stop.
+        case noTimes
+        /// The server answered: the route has no stops this way (the header says so).
+        case noStops
+        case failed(String)
+    }
+
+    /// How old the last good answer may be and still say what is coming: one
+    /// missed refresh. Older (back from the background), the next is due.
+    nonisolated static let maxAnswerAge: TimeInterval = 60
+
+    func emptyState(now: Date) -> EmptyState {
+        if isLoading { return .loading }
+        if let message = errorMessage ?? rateLimitMessage { return .failed(message) }
+        guard let lastUpdated, now.timeIntervalSince(lastUpdated) <= Self.maxAnswerAge else { return .loading }
+        return highlightedStop == nil ? .noStops : .noTimes
     }
 
     /// Metres from the map centre to the highlighted stop (shown when the
@@ -150,7 +241,7 @@ final class RouteFocusModel: ObservableObject {
         guard !isStopped else { return }
         isStarted = true
         await load()
-        await refresh()
+        await fetch()
         startRefreshing(immediately: false)
     }
 
@@ -178,40 +269,72 @@ final class RouteFocusModel: ObservableObject {
     }
 
     /// The ⇄ button: the other direction, at the stop nearest to the
-    /// current one.
+    /// current one. The old direction's times and vehicles go at once: they
+    /// must never show under the new destination.
     func flipDirection() async {
+        guard canFlip else { return }
         refreshTask?.cancel()
         refreshTask = nil
-        let fromStop = highlightedStop
+        flippedFrom = highlightedStop?.coordinate ?? flippedFrom
         direction = 1 - direction
         headsign = direction == target.direction ? target.headsign : nil
         requestedStop = nil
-        await load(nearestTo: fromStop?.coordinate ?? centre)
-        await refresh()
+        arrivals = []
+        vehicles = []
+        lastUpdated = nil
+        errorMessage = nil
+        rateLimitMessage = nil
+        await load()
+        await fetch()
         startRefreshing(immediately: false)
     }
 
     // MARK: - Loading
 
-    private func load(nearestTo point: CLLocationCoordinate2D? = nil) async {
+    private func load() async {
         isLoading = true
         generation += 1
         let generation = generation
-        let (staticData, shapes, route, mode, direction) = (staticData, shapes, route, mode, direction)
-        async let loadedStops = staticData.stops(for: route, direction: direction)
+        let (staticData, shapes, route, mode) = (staticData, shapes, route, mode)
+        // Never waits on the network.
+        let listed = await staticData.routes(for: mode).first { $0.name == route.name && $0.agencyId == route.agencyId }
+        guard generation == self.generation else { return }
+        followListedDirections(listed?.directions ?? [])
+        let direction = direction
+        async let loadedStops = staticData.loadStops(for: route, direction: direction)
         async let loadedShapes = shapes.shapes(for: route.name)
-        async let listed = staticData.routes(for: mode)
-        let (routeStops, routeShapes, routes) = await (loadedStops, loadedShapes, listed)
+        let ((routeStops, failure), routeShapes) = await (loadedStops, loadedShapes)
         guard generation == self.generation else { return }
 
+        stopsFailure = failure
         stops = routeStops
-        highlightedStop = Self.pickStop(requested: requestedStop, in: routeStops, nearestTo: point ?? requestedStop?.coordinate ?? centre)
+        highlightedStop = Self.pickStop(requested: requestedStop, in: routeStops, nearestTo: flippedFrom ?? centre)
         if headsign == nil {
-            let fromList = routes.first { $0.name == route.name && $0.agencyId == route.agencyId }?.headsign(for: direction)
-            headsign = fromList ?? headsignLookup["\(route.name)_\(direction)"]
+            headsign = listed?.headsign(for: direction) ?? headsignLookup["\(route.name)_\(direction)"] ?? routeStops.last?.name
         }
         shape = routeShapes.line(direction: direction, to: headsign, passing: highlightedStop?.coordinate)
         isLoading = false
+        if highlightedStop != nil {
+            onStopFound?()
+            onStopFound = nil
+        }
+    }
+
+    /// A one-way route (77X, 126B, ...) opens in the direction it runs and
+    /// cannot be flipped. A search result always asks for outbound; a row's
+    /// own direction comes from the server's departures, which are newer than
+    /// the list, so it is never overruled, and stays reachable after a flip.
+    private func followListedDirections(_ directions: [Int]) {
+        guard directions.count == 1, let only = directions.first else { return }
+        guard target.stop == nil else {
+            canFlip = target.direction != only
+            return
+        }
+        if direction != only {
+            direction = only
+            headsign = nil
+        }
+        canFlip = false
     }
 
     /// The stop to highlight: the requested stop when the list has it, else
@@ -274,26 +397,65 @@ final class RouteFocusModel: ObservableObject {
         }
     }
 
-    /// Fetches the vehicles on this direction and the arrivals at the
-    /// highlighted stop. Failures keep the last answer and set a message.
-    /// Does nothing while the stops are loading (the stop may be stale).
+    /// One refresh: the stops again if there are none yet, then the vehicles
+    /// and arrivals. Does nothing while the stops are loading (the stop may
+    /// be stale).
     func refresh() async {
         guard !isLoading else { return }
+        if highlightedStop == nil {
+            await load()
+        }
+        await fetch()
+    }
+
+    /// Fetches the vehicles on this direction and the arrivals at the
+    /// highlighted stop, each shown as soon as it lands.
+    private func fetch() async {
+        guard !isLoading else { return }
         let generation = generation
-        let (source, route, mode, direction, stop) = (source, route, mode, direction, highlightedStop)
+        async let vehicles: Void = updateVehicles(generation: generation)
+        async let arrivals: Void = updateArrivals(generation: generation)
+        _ = await (vehicles, arrivals)
+    }
+
+    /// A failure only keeps the last vehicles for `maxVehicleAge`: the times
+    /// are what the panel is for.
+    private func updateVehicles(generation: Int) async {
         do {
-            async let fetchedVehicles = Self.fetchVehicles(source: source, route: route, mode: mode, direction: direction)
-            async let fetchedArrivals = Self.fetchArrivals(source: source, route: route, mode: mode, direction: direction, stop: stop)
-            let (nextVehicles, nextArrivals) = try await (fetchedVehicles, fetchedArrivals)
+            let found = try await Self.fetchVehicles(source: source, route: route, mode: mode, direction: direction)
             guard generation == self.generation else { return }
-            vehicles = nextVehicles
-            arrivals = nextArrivals
+            vehicles = found
+            vehiclesUpdated = clock.now()
+        } catch {
+            guard generation == self.generation else { return }
+            if !ServerErrorText.isCancellation(error) {
+                Self.logger.error("Focus vehicles failed: \(error.localizedDescription)")
+            }
+            if let vehiclesUpdated, clock.now().timeIntervalSince(vehiclesUpdated) > Self.maxVehicleAge {
+                vehicles = []
+            }
+        }
+    }
+
+    /// A failure keeps the last times and sets a message; a 429's shows only
+    /// when there are no times, since the next tick retries.
+    private func updateArrivals(generation: Int) async {
+        do {
+            if highlightedStop == nil, let stopsFailure { throw stopsFailure }
+            let found = try await Self.fetchArrivals(source: source, route: route, mode: mode, direction: direction, stop: highlightedStop)
+            guard generation == self.generation else { return }
+            arrivals = found
             lastUpdated = clock.now()
             errorMessage = nil
+            rateLimitMessage = nil
         } catch {
             guard generation == self.generation, !ServerErrorText.isCancellation(error) else { return }
             Self.logger.error("Focus refresh failed: \(error.localizedDescription)")
-            errorMessage = ServerErrorText.message(for: error)
+            if case .httpError(statusCode: 429)? = error as? TurasServerError {
+                rateLimitMessage = ServerErrorText.message(for: error)
+            } else {
+                errorMessage = ServerErrorText.message(for: error)
+            }
         }
     }
 

@@ -51,9 +51,8 @@ struct DepartureStop: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// One timeline row: a route and direction (for the Luas, also a
-/// destination), from the nearest stop that has a departure in the window,
-/// with its next (up to three) times.
+/// One timeline row: a route, direction and destination, from the nearest
+/// stop that has a departure in the window, with its next (up to three) times.
 struct NearbyDeparture: Decodable, Identifiable, Hashable, Sendable {
     let route: String
     let agencyId: String
@@ -64,17 +63,19 @@ struct NearbyDeparture: Decodable, Identifiable, Hashable, Sendable {
     let distanceM: Int
     let times: [DepartureTime]
 
-    /// One row per (route, agency, direction, headsign): the Luas splits a
-    /// direction by destination, so two rows can differ only in headsign.
+    /// One row per (route, agency, direction, headsign): the server
+    /// splits a direction by destination, so rows can differ only in headsign.
     var id: String { "\(agencyId)|\(route)|\(direction)|\(headsign ?? "")" }
     var routeRef: RouteRef { RouteRef(name: route, agencyId: agencyId) }
     var firstTime: DepartureTime? { times.first }
 
-    /// What the row shows as the destination: the headsign, else the
-    /// direction, so a row is never blank.
+    static let unknownDestination = "Destination unknown"
+
+    /// What the row shows as the destination. The server sends the trip's
+    /// last stop when the timetable has no headsign, so it is rarely unknown.
     var destination: String {
         if let headsign, !headsign.isEmpty { return headsign }
-        return "Direction \(direction)"
+        return Self.unknownDestination
     }
 
     enum CodingKeys: String, CodingKey {

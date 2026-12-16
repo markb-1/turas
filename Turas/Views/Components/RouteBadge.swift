@@ -6,7 +6,7 @@ struct RouteBadge: View {
     let mode: TransportMode
 
     var body: some View {
-        Text(route)
+        Text(RouteName.display(route))
             .font(.subheadline.weight(.bold))
             .monospacedDigit()
             .lineLimit(1)

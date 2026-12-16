@@ -1,12 +1,14 @@
 import SwiftUI
 
 /// The bottom panel for one stop: back, the stop's name and "Stop 7602 ·
-/// 240 m", then one row per route and direction leaving it, soonest
+/// 240 m", then one row per route and destination leaving it, soonest
 /// first, with the same live, late and cancelled states as the timeline.
 struct StopView: View {
     @ObservedObject var stop: StopModel
     let onBack: () -> Void
     let onSelect: (NearbyDeparture) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.cardSpacing) {
@@ -55,40 +57,49 @@ struct StopView: View {
         }
     }
 
+    /// At accessibility type sizes the name and distance move under the back
+    /// button, where they have the whole width.
     private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Button(action: onBack) {
-                Image(systemName: "chevron.left")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Theme.brand)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Back to timeline")
-            .accessibilityIdentifier("stop.back")
-
-            Image(systemName: stop.target.mode.iconName)
-                .font(.body)
-                .foregroundStyle(Theme.brand)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(stop.name)
-                    .font(.body)
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("stop.name")
-                if let caption = stop.caption {
-                    Text(caption)
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
-                        .accessibilityIdentifier("stop.caption")
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 10) {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.brand)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back to timeline")
+                .accessibilityIdentifier("stop.back")
+
+                Image(systemName: stop.target.mode.iconName)
+                    .font(.body)
+                    .foregroundStyle(Theme.brand)
+                    .accessibilityHidden(true)
+
+                if !typeSize.isAccessibilitySize { titles }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            if typeSize.isAccessibilitySize { titles }
         }
+    }
+
+    private var titles: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(stop.name)
+                .font(.body)
+                .foregroundStyle(Theme.ink)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("stop.name")
+            if let caption = stop.caption {
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityIdentifier("stop.caption")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true) // wrap, never truncate
     }
 
     @ViewBuilder

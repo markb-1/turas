@@ -130,7 +130,7 @@ final class NearbyModelTests: XCTestCase {
         await waitUntil { model.lastUpdated == self.clock.now }
     }
 
-    func testBackgroundCancelsAPendingSettle() async {
+    func testBackgroundDefersAPendingSettleToTheReturn() async {
         let source = FakeNearbySource()
         let model = makeModel(source: source)
         await settle(model, at: collegeGreen, expectingSleepers: 1)
@@ -140,9 +140,25 @@ final class NearbyModelTests: XCTestCase {
         clock.advance(by: 1)
         let calls = await source.calls.count
         XCTAssertEqual(calls, 0)
-        // Resuming with no fetched centre fetches nothing until the camera settles.
+        // The camera will not settle again on return: the map already shows
+        // this place, so the rows must be fetched for it.
         model.resume()
-        XCTAssertFalse(model.hasPendingFetch)
+        await waitUntil { model.status == .loaded }
+        let resumed = await source.calls
+        XCTAssertEqual(resumed, [NearbyCall(lat: collegeGreen.latitude, lon: collegeGreen.longitude, mode: .bus)])
+    }
+
+    func testReturnAfterAPanFetchesWhereTheMapIsNow() async {
+        let source = FakeNearbySource()
+        let model = makeModel(source: source)
+        await loadFirst(model, source: source, at: collegeGreen)
+        let panned = moved(500, from: collegeGreen)
+        model.cameraSettled(at: panned)
+        model.pause()
+        model.resume()
+        await waitUntil { source.callCount == 2 }
+        let calls = await source.calls
+        XCTAssertEqual(calls.last?.lat, panned.latitude, "not the place the map left")
     }
 
     func testReleasedModelStopsRefreshing() async {

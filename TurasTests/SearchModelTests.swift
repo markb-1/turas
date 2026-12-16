@@ -132,6 +132,42 @@ final class SearchModelTests: XCTestCase {
         XCTAssertEqual(model.results.stops, [])
         XCTAssertEqual(model.results.places.map(\.name), ["Phoenix Park"])
         XCTAssertFalse(model.isSearching)
+        XCTAssertTrue(model.serverFailed)
+    }
+
+    func testServerFailureIsNotNoMatchesAndRetryRecovers() async {
+        let source = FakeSearchSource()
+        await source.setError(URLError(.notConnectedToInternet))
+        let model = makeModel(source: source, places: FakePlaceSearch())
+        await type("heu", into: model, source: source, expectingQueries: 1)
+        XCTAssertTrue(model.results.isEmpty)
+        XCTAssertTrue(model.serverFailed, "the view says the search failed, not that nothing matched")
+
+        await source.setError(nil)
+        await source.setResponse(SearchResponse(stops: [stop("Heuston")], routes: []))
+        model.retry()
+        await waitUntil { self.clock.sleeperCount == 1 }
+        clock.advance(by: 0.25)
+        await waitUntil { source.queryCount == 2 && !model.isSearching }
+        XCTAssertFalse(model.serverFailed)
+        XCTAssertEqual(model.results.stops.map(\.name), ["Heuston"])
+    }
+
+    func testClearForgetsAFailure() async {
+        let source = FakeSearchSource()
+        await source.setError(URLError(.notConnectedToInternet))
+        let model = makeModel(source: source, places: FakePlaceSearch())
+        await type("heu", into: model, source: source, expectingQueries: 1)
+        model.clear()
+        XCTAssertFalse(model.serverFailed)
+    }
+
+    func testLongQueryIsCutToWhatTheServerAccepts() async {
+        let source = FakeSearchSource()
+        let model = makeModel(source: source, places: FakePlaceSearch())
+        await type(String(repeating: "a", count: 100), into: model, source: source, expectingQueries: 1)
+        let queries = await source.queries
+        XCTAssertEqual(queries.first?.query.count, 64, "a longer one is a 400")
     }
 
     func testStaleResultsAreDropped() async {

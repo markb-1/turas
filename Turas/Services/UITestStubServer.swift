@@ -125,9 +125,10 @@ enum UITestStubServer {
 
     private static func arrivals(route: String) -> String {
         """
-        [{"trip_id": "stub-2", "route": "\(route)", "headsign": "Ongar", "delay": 120, "predicted_arrival": "\(at(2))", "is_live": true, "is_cancelled": false},
-         {"trip_id": "stub-14", "route": "\(route)", "headsign": "Ongar", "delay": 0, "predicted_arrival": "\(at(14))", "is_live": false, "is_cancelled": false},
-         {"trip_id": "stub-27", "route": "\(route)", "headsign": "Ongar", "delay": 0, "predicted_arrival": "\(at(27))", "is_live": false, "is_cancelled": true}]
+        [{"trip_id": "stub-2", "route": "\(route)", "headsign": "Ongar", "delay": 180, "predicted_arrival": "\(at(2))", "is_live": true, "is_cancelled": false, "source": "live"},
+         {"trip_id": "stub-14", "route": "\(route)", "headsign": "Ongar", "delay": 0, "predicted_arrival": "\(at(14))", "is_live": false, "is_cancelled": false, "source": "realtime"},
+         {"trip_id": "stub-20", "route": "\(route)", "headsign": "Ongar", "delay": 0, "predicted_arrival": "\(at(20))", "is_live": false, "is_cancelled": false, "source": "timetable"},
+         {"trip_id": "stub-27", "route": "\(route)", "headsign": "Ongar", "delay": 0, "predicted_arrival": "\(at(27))", "is_live": false, "is_cancelled": true, "source": "realtime"}]
         """
     }
 

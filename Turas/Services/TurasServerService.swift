@@ -284,10 +284,12 @@ struct ServerStopArrival: Decodable, Equatable {
     let predictedArrival: Date
     let isLive: Bool
     let isCancelled: Bool
+    /// "live", "realtime" or "timetable"; optional on the wire.
+    let source: String?
 
     enum CodingKeys: String, CodingKey {
         case tripId = "trip_id"
-        case route, headsign, delay
+        case route, headsign, delay, source
         case predictedArrival = "predicted_arrival"
         case isLive = "is_live"
         case isCancelled = "is_cancelled"
@@ -301,7 +303,8 @@ struct ServerStopArrival: Decodable, Equatable {
             delay: delay,
             predictedArrival: predictedArrival,
             isLive: isLive,
-            isCancelled: isCancelled
+            isCancelled: isCancelled,
+            reportedSource: source.flatMap(DepartureSource.init(rawValue:))
         )
     }
 }

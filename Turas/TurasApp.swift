@@ -36,7 +36,12 @@ private struct HomeRoot: View {
     }
 
     var body: some View {
+        #if DEBUG
         HomeView(model: model)
+            .preferredColorScheme(AppDependencies.uiTestColorScheme(ProcessInfo.processInfo.environment))
+        #else
+        HomeView(model: model)
+        #endif
     }
 }
 
@@ -96,6 +101,18 @@ final class AppDependencies {
     /// Launched by the UI tests against the in-app stub server.
     nonisolated static func isUITestStub(_ environment: [String: String]) -> Bool {
         environment["TURAS_UITEST_STUB"] == "1"
+    }
+
+    /// The appearance a stub run asks for (`TURAS_UITEST_APPEARANCE=light` or
+    /// `dark`); nil follows the device. Simulators do not always honour the
+    /// device setting, so the UI tests do not rely on it.
+    nonisolated static func uiTestColorScheme(_ environment: [String: String]) -> ColorScheme? {
+        guard isUITestStub(environment) else { return nil }
+        switch environment["TURAS_UITEST_APPEARANCE"] {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
     }
     #endif
 
