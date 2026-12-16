@@ -24,6 +24,18 @@ struct SearchResultsView: View {
         return parts.joined(separator: ", ")
     }
 
+    /// "Route 39A, Dublin Bus, Ongar and UCD" for VoiceOver.
+    nonisolated static func routeLabel(_ route: RouteSearchResult) -> String {
+        let label = AccessibilityText.route(name: route.name, operatorName: route.operatorLabel)
+        let headsigns = [route.headsign(for: 0), route.headsign(for: 1)].compactMap { $0 }
+        return headsigns.isEmpty ? label : "\(label), \(headsigns.joined(separator: " and "))"
+    }
+
+    /// "Place, Tesco, Baggot Street, Dublin" for VoiceOver.
+    nonisolated static func placeLabel(_ place: PlaceResult) -> String {
+        (["Place", place.name] + [place.subtitle].compactMap { $0 }).joined(separator: ", ")
+    }
+
     private nonisolated static func metres(to stop: StopSearchResult, from centre: CLLocationCoordinate2D) -> Int {
         Int(GeoUtils.straightLineDistance(lat1: centre.latitude, lon1: centre.longitude, lat2: stop.lat, lon2: stop.lon).rounded())
     }
@@ -38,17 +50,21 @@ struct SearchResultsView: View {
                         .font(.subheadline)
                         .foregroundStyle(Theme.muted)
                         .padding(.top, 8)
-                } else if search.results.isEmpty, !search.isSearching {
+                } else if search.results.isEmpty, !search.isSearching, !search.serverFailed {
                     Text("No matches for “\(query)”.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.muted)
                         .padding(.top, 8)
                         .accessibilityIdentifier("search.empty")
                 } else {
+                    if search.serverFailed, !search.isSearching {
+                        StatusBanner(kind: .warning, message: "Couldn't search stops and routes.", actionTitle: "Retry", action: search.retry)
+                            .padding(.top, 8)
+                    }
                     group("Stops", items: search.results.stops) { stop in
                         row(id: "search.stop.\(stop.id)", title: stop.name,
                             subtitle: Self.stopSubtitle(stop, from: mapCentre),
-                            label: Self.stopLabel(stop, from: mapCentre)) { onSelectStop(stop) }
+                            label: Self.stopLabel(stop, from: mapCentre), hint: "Shows departures from this stop") { onSelectStop(stop) }
                     }
                     group("Routes", items: search.results.routes) { route in
                         Button {
@@ -74,14 +90,15 @@ struct SearchResultsView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(AccessibilityText.route(name: route.name, operatorName: route.operatorLabel))
+                        .accessibilityLabel(Self.routeLabel(route))
                         .accessibilityHint("Shows this route on the map")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityIdentifier("search.route.\(route.id)")
                     }
                     group("Places", items: Array(search.results.places.enumerated()), id: \.offset) { indexed in
                         row(id: "search.place.\(indexed.offset)", title: indexed.element.name,
-                            subtitle: indexed.element.subtitle ?? "", label: "Place, \(indexed.element.name)") { onSelectPlace(indexed.element) }
+                            subtitle: indexed.element.subtitle ?? "", label: Self.placeLabel(indexed.element),
+                            hint: "Moves the map there") { onSelectPlace(indexed.element) }
                     }
                 }
             }
@@ -110,7 +127,7 @@ struct SearchResultsView: View {
         }
     }
 
-    private func row(id: String, title: String, subtitle: String, label: String, action: @escaping () -> Void) -> some View {
+    private func row(id: String, title: String, subtitle: String, label: String, hint: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -129,7 +146,7 @@ struct SearchResultsView: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
-        .accessibilityHint("Moves the map there")
+        .accessibilityHint(hint)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(id)
     }
