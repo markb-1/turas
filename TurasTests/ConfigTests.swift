@@ -36,3 +36,16 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(AppDependencies.staticDataCacheDirectory(environment: [:]), StaticDataStore.defaultCacheDirectory())
     }
 }
+
+/// The manifest Apple reads must ship in the app and say what the code does.
+final class PrivacyManifestTests: XCTestCase {
+    func testManifestShipsAndDeclaresUserDefaultsOnly() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"), "in the app bundle's root")
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any]
+        let manifest = try XCTUnwrap(plist)
+        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
+        XCTAssertEqual((manifest["NSPrivacyCollectedDataTypes"] as? [Any])?.count, 0)
+        let apis = try XCTUnwrap(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+        XCTAssertEqual(apis.compactMap { $0["NSPrivacyAccessedAPIType"] as? String }, ["NSPrivacyAccessedAPICategoryUserDefaults"])
+    }
+}
