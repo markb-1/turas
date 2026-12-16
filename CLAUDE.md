@@ -134,17 +134,22 @@ or `.focus(RouteFocusTarget)`.
 - Route focus colours and speaks an arrival by the same rule, from `StopArrival.source`: the
   server's optional `source` on `/arrivals`, else `is_live` (live or timetable) for a server
   without it or an unknown value.
-- Route focus: arrivals alone decide its error and "Updated" text. Failed vehicles keep the
-  last ones for 2 minutes. ⇄ clears the old direction's times at once. A search result for
-  a route that `/routes` lists in one direction opens in that direction, and one-way routes
-  have no ⇄. The walk shows up to 60 minutes; beyond that, the distance.
+- Route focus: arrivals alone decide its error and "Updated" text, and show as soon as they
+  land; failed vehicles keep the last ones for 2 minutes. "No upcoming times at this stop"
+  needs a good answer from the last 60 s (`RouteFocusModel.emptyState`); otherwise the panel
+  shows the failure, including a 429 when there are no times to keep. Stops that failed to
+  load are a failure too, and each refresh tries them again. ⇄ clears the old direction's times at once. A search result for
+  a route that `/routes` lists in one direction opens in that direction without ⇄; a row
+  whose direction the list lacks keeps ⇄ both ways. The walk shows up to 60 minutes; beyond that, the distance.
 - Panning and then leaving (background, pin, row) within the 0.6 s settle keeps the new
   place as `NearbyModel.pendingCentre`; returning fetches it. At launch the map opens on the
-  system's last fix when it is under 10 minutes old.
+  system's last fix when it is under 10 minutes old. The new fix then moves the map only if
+  the user has not moved it; under an open stop or route it changes where back goes instead
+  (`HomeModel.moveTimeline`). Near me always moves the timeline.
 - Search: when the server gives no answer (`SearchModel.serverFailed`) the list says so with
   Retry; "No matches" means it answered. Queries are cut to 64 characters, the server's limit.
-- At accessibility type sizes the mode tabs stack icon over label, and times (and route
-  focus's titles) move under the text.
+- At accessibility type sizes the mode tabs stack icon over label, and times (and the
+  stop view's and route focus's titles) move under the text.
 - `testTimeStylesInLightAndDark` attaches the timeline, stop view and route focus in light
   and dark, and fails if the simulator ignored the setting (restart it); the stub's bus rows cover live, realtime, late, timetable and cancelled times.
 - Shown times re-format every 5 s (`DepartureFormatting.tick`) against the model's
