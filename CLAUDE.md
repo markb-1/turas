@@ -24,7 +24,13 @@ xcodebuild test -project Turas.xcodeproj -scheme Turas \
   `TURAS_SERVER_URL` is `http://`, the `Supporting/add-ats-exception.sh` build phase adds
   an exception for `TURAS_SERVER_HOST` to the built plist (Xcode does not expand build
   settings in plist keys, so `$(TURAS_SERVER_HOST)` as a source key never matches).
-  Release builds warn while the server is plain HTTP.
+  Release builds warn while the server is plain HTTP. The phase lists the built plist as an
+  input so that it runs after Xcode writes it; without that, incremental builds could drop
+  the exception, and every request then failed with "Can't reach Turas".
+- `Resources/PrivacyInfo.xcprivacy` declares no tracking, no collected data and one
+  required-reason API (`UserDefaults`, CA92.1, for `FavouritesStore`). Coordinates and
+  search text go to the server only to answer the request, and its request log leaves out
+  the query string. Update the manifest if any of that changes.
 - UI tests (`-only-testing:TurasUITests`) launch the app with `TURAS_UITEST_STUB=1`, so
   Debug builds answer from `UITestStubServer` and a canned place search (no server or
   network). `TEST_RUNNER_TURAS_UITEST_LIVE=1 xcodebuild test ...` runs them against the
@@ -125,8 +131,22 @@ or `.focus(RouteFocusTarget)`.
 - A realtime or live first time 2 or more minutes late shows "3 min late" in `Theme.late`
   ahead of the later times (timeline and stop view), and its VoiceOver label says so. Route
   focus uses the same rule and text under each arrival's destination.
+- Route focus colours and speaks an arrival by the same rule, from `StopArrival.source`: the
+  server's optional `source` on `/arrivals`, else `is_live` (live or timetable) for a server
+  without it or an unknown value.
+- Route focus: arrivals alone decide its error and "Updated" text. Failed vehicles keep the
+  last ones for 2 minutes. ⇄ clears the old direction's times at once. A search result for
+  a route that `/routes` lists in one direction opens in that direction, and one-way routes
+  have no ⇄. The walk shows up to 60 minutes; beyond that, the distance.
+- Panning and then leaving (background, pin, row) within the 0.6 s settle keeps the new
+  place as `NearbyModel.pendingCentre`; returning fetches it. At launch the map opens on the
+  system's last fix when it is under 10 minutes old.
+- Search: when the server gives no answer (`SearchModel.serverFailed`) the list says so with
+  Retry; "No matches" means it answered. Queries are cut to 64 characters, the server's limit.
+- At accessibility type sizes the mode tabs stack icon over label, and times (and route
+  focus's titles) move under the text.
 - `testTimeStylesInLightAndDark` attaches the timeline, stop view and route focus in light
-  and dark; the stub's bus rows cover live, realtime, late, timetable and cancelled times.
+  and dark, and fails if the simulator ignored the setting (restart it); the stub's bus rows cover live, realtime, late, timetable and cancelled times.
 - Shown times re-format every 5 s (`DepartureFormatting.tick`) against the model's
   clock (`now()`), not the `TimelineView` date, so fresh rows are never formatted late.
 - Time is injected (`AppClock`); tests drive it with `ManualClock` and never sleep. The
@@ -178,7 +198,7 @@ sends `x-api-key`. Dates are RFC 3339; the decoder accepts whole or fractional s
 | `fetchVehicles(mode:)` | `GET /api/v1/vehicles?mode=bus\|luas\|train` -> `[Vehicle]` |
 | `fetchRoutes(mode:)` | `GET /api/v1/routes?mode=` -> `[{name, agency_id, agency_name?, headsign_outbound?, headsign_inbound?, directions}]` |
 | `fetchStops(route:agency:direction:)` | `GET /api/v1/stops?route=&direction=[&agency=]` -> `[RouteStop]` |
-| `fetchArrivals(stopId:route:direction:)` | `GET /api/v1/arrivals?stop_id=&route=&direction=[&agency=]` -> `[StopArrival]` |
+| `fetchArrivals(stopId:route:direction:)` | `GET /api/v1/arrivals?stop_id=&route=&direction=[&agency=]` -> `[StopArrival]`; each may carry `source` (live\|realtime\|timetable) |
 | `fetchLuasArrivals(stopId:direction:routeName:)` | `GET /api/v1/luas/arrivals?stop_id=&direction=&route=` |
 | `fetchNearby(lat:lon:mode:)` | `GET /api/v1/nearby?lat=&lon=&mode=` -> `{stops: [{id, name, lat, lon, distance_m}], departures: [{route, agency_id, direction, headsign?, stop_id, distance_m, times: [{trip_id, at, delay, source: live\|realtime\|timetable, cancelled}]}]}`; `stops` is every stop of the mode within the radius (300 m bus, 800 m Luas/train), nearest first, at most 30 |
 | `fetchDepartures(stopId:)` | `GET /api/v1/departures?stop_id=` -> `{stop: {id, name, code?, lat, lon, modes}, departures: [...]}` (rows as `/nearby`, `distance_m` 0, `stop_id` the requested stop; Luas: both platforms); 404 `unknown stop`; 502 for a Luas stop when every forecast call failed or it has no forecast code |
