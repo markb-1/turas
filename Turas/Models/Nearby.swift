@@ -70,11 +70,13 @@ struct NearbyDeparture: Decodable, Identifiable, Hashable, Sendable {
     var routeRef: RouteRef { RouteRef(name: route, agencyId: agencyId) }
     var firstTime: DepartureTime? { times.first }
 
-    /// What the row shows as the destination: the headsign, else the
-    /// direction, so a row is never blank.
+    static let unknownDestination = "Destination unknown"
+
+    /// What the row shows as the destination. The server sends the trip's
+    /// last stop when the timetable has no headsign, so it is rarely unknown.
     var destination: String {
         if let headsign, !headsign.isEmpty { return headsign }
-        return "Direction \(direction)"
+        return Self.unknownDestination
     }
 
     enum CodingKeys: String, CodingKey {

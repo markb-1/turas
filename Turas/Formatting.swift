@@ -150,18 +150,30 @@ enum ArrivalFormatting {
     }
 }
 
+/// A route's name as shown and spoken.
+enum RouteName {
+    /// The timetable files InterCity and other unnamed trains under "rail".
+    static func display(_ name: String) -> String {
+        name == "rail" ? TransportMode.train.label : name
+    }
+}
+
 /// VoiceOver labels.
 enum AccessibilityText {
     /// "Bus 39A heading north", or "Bus 39A" without a bearing.
     static func vehicle(mode: TransportMode, routeId: String, bearing: Float?) -> String {
-        guard let bearing else { return "\(mode.label) \(routeId)" }
-        return "\(mode.label) \(routeId) heading \(GeoUtils.compassDirection(forBearing: Double(bearing)))"
+        let name = RouteName.display(routeId)
+        let label = name == mode.label ? name : "\(mode.label) \(name)"
+        guard let bearing else { return label }
+        return "\(label) heading \(GeoUtils.compassDirection(forBearing: Double(bearing)))"
     }
 
     /// "Route 39A", or "Route 220, Bus Éireann" when an operator is given.
     static func route(name: String, operatorName: String? = nil) -> String {
-        guard let operatorName, !operatorName.isEmpty else { return "Route \(name)" }
-        return "Route \(name), \(operatorName)"
+        let display = RouteName.display(name)
+        let label = display == name ? "Route \(name)" : display // "Train", not "Route Train"
+        guard let operatorName, !operatorName.isEmpty else { return label }
+        return "\(label), \(operatorName)"
     }
 
     /// "90 metres" or "1.3 kilometres".
@@ -211,9 +223,11 @@ enum AccessibilityText {
     /// adds "…, 2 minutes, 3 minutes late, then …". Without a stop
     /// name (the stop view's rows): "39A to Ongar. Live, 2 minutes, …"
     static func departure(_ departure: NearbyDeparture, stopName: String?, now: Date) -> String {
-        var label = "\(departure.route) to \(departure.destination)"
+        let route = RouteName.display(departure.route)
+        let isKnown = departure.destination != NearbyDeparture.unknownDestination
+        var label = isKnown ? "\(route) to \(departure.destination)" : "\(route), destination unknown"
         if let stopName {
-            label += " from \(stopName), \(distance(metres: departure.distanceM))"
+            label += "\(isKnown ? "" : ",") from \(stopName), \(distance(metres: departure.distanceM))"
         }
         label += ". "
 

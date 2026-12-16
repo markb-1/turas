@@ -74,7 +74,7 @@ final class NearbyModelsTests: XCTestCase {
         let response = try ServerJSON.decoder.decode(NearbyResponse.self, from: json)
         XCTAssertEqual(response.stops, [])
         XCTAssertNil(response.departures.first?.headsign, "the server omits an unknown headsign")
-        XCTAssertEqual(response.departures.first?.destination, "Direction 1")
+        XCTAssertEqual(response.departures.first?.destination, "Destination unknown")
         XCTAssertEqual(response.departures.first?.times.first?.source, .timetable)
         XCTAssertEqual(response.departures.first?.times.first?.cancelled, false)
 

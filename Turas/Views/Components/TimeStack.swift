@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The first time large (brand with a dot when live, ink when realtime,
-/// muted when timetable, struck through when cancelled) and the next ones small,
+/// muted when timetable, struck through beside "Cancelled" when it is) and the next ones small,
 /// led by "3 min late" in the late colour when the first time is 2 or
 /// more minutes late. Later times that are cancelled are struck through too.
 struct TimeStack: View {
@@ -10,10 +10,14 @@ struct TimeStack: View {
     /// Leading when the times sit under the destination (large type).
     var alignment: HorizontalAlignment = .trailing
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         if let first = times.first {
             VStack(alignment: alignment, spacing: 2) {
+                if first.cancelled, typeSize.isAccessibilitySize { cancelledLabel }
                 HStack(spacing: 4) {
+                    if first.cancelled, !typeSize.isAccessibilitySize { cancelledLabel }
                     if first.source == .live, !first.cancelled {
                         Circle()
                             .fill(Theme.brand)
@@ -32,6 +36,12 @@ struct TimeStack: View {
             }
             .accessibilityHidden(true)
         }
+    }
+
+    private var cancelledLabel: some View {
+        Text("Cancelled")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.cancelled)
     }
 
     /// The late note and later times as one wrapping `Text`, so large type

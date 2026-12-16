@@ -31,6 +31,10 @@ final class FormattingTests: XCTestCase {
 
     func testRouteAndStopLabels() {
         XCTAssertEqual(AccessibilityText.route(name: "39A"), "Route 39A")
+        XCTAssertEqual(AccessibilityText.route(name: "rail", operatorName: "Irish Rail"), "Train, Irish Rail", "GTFS's name for an InterCity")
+        XCTAssertEqual(AccessibilityText.vehicle(mode: .train, routeId: "rail", bearing: nil), "Train")
+        XCTAssertEqual(RouteName.display("rail"), "Train")
+        XCTAssertEqual(RouteName.display("DART"), "DART")
         XCTAssertEqual(AccessibilityText.route(name: "220", operatorName: "Bus Éireann"), "Route 220, Bus Éireann")
         XCTAssertEqual(AccessibilityText.stop(name: "Parnell Square"), "Stop, Parnell Square")
     }
@@ -152,6 +156,16 @@ final class FormattingTests: XCTestCase {
         XCTAssertNil(DepartureFormatting.lateMinutes(arrival(live: true, source: .live, cancelled: true)))
     }
 
+    func testDepartureLabelWithoutARouteNameOrDestination() {
+        func row(_ route: String, _ headsign: String?) -> NearbyDeparture {
+            NearbyDeparture(route: route, agencyId: "1", direction: 0, headsign: headsign, stopId: "S", distanceM: 90,
+                            times: [DepartureTime(tripId: "t", at: now.addingTimeInterval(130), delay: 0, source: .realtime, cancelled: true)])
+        }
+        XCTAssertEqual(AccessibilityText.departure(row("rail", "Westport"), stopName: nil, now: now), "Train to Westport. Cancelled, 2 minutes.")
+        XCTAssertEqual(AccessibilityText.departure(row("46A", nil), stopName: "College Green", now: now),
+                       "46A, destination unknown, from College Green, 90 metres. Cancelled, 2 minutes.")
+    }
+
     func testDistanceAndWalkText() {
         XCTAssertEqual(DepartureFormatting.distanceText(metres: 90), "90 m")
         XCTAssertEqual(DepartureFormatting.distanceText(metres: 999), "999 m")
@@ -218,7 +232,7 @@ final class FormattingTests: XCTestCase {
         let noHeadsign = NearbyDeparture(route: "Green", agencyId: "10000", direction: 1, headsign: nil, stopId: "L", distanceM: 40, times: [time(3)])
         XCTAssertEqual(
             AccessibilityText.departure(noHeadsign, stopName: "Abbey Street", now: now),
-            "Green to Direction 1 from Abbey Street, 40 metres. Live, 3 minutes."
+            "Green, destination unknown, from Abbey Street, 40 metres. Live, 3 minutes."
         )
         XCTAssertEqual(
             AccessibilityText.departure(row([time(2), time(14), time(27)]), stopName: nil, now: now),
