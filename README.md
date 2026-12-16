@@ -127,7 +127,7 @@ TurasTests/                   # unit tests and contract fixtures
 
 ## Acknowledgements
 
-- [Transport for Ireland](https://www.transportforireland.ie/) — GTFS-RT feed
+- [Transport for Ireland](https://www.transportforireland.ie/) — GTFS and GTFS-RT feeds
 - [Irish Rail](http://api.irishrail.ie/realtime/) — train realtime API
 - [Luas / Transdev](https://luasforecasts.rpa.ie/) — Luas Forecast API
 
@@ -135,4 +135,6 @@ This app is not affiliated with any of the above operators.
 
 ## License
 
-[MIT](LICENSE) — feel free to fork and adapt.
+The code is [MIT](LICENSE) — feel free to fork and adapt.
+
+The JSON files in `Turas/Resources/` are not covered by the MIT licence. They are derived (selected, simplified and reformatted by `scripts/build_bundled_data.py`) from the [GTFS data](https://www.transportforireland.ie/transitData/PT_Data.html) of the [National Transport Authority](https://www.nationaltransport.ie/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The NTA provides the data "as is" and is not responsible for errors or inaccuracies in it. If you reuse these files, credit the NTA and follow its [usage policy](https://developer.nationaltransport.ie/usagepolicy).

@@ -358,6 +358,20 @@ final class RouteFocusModelTests: XCTestCase {
         XCTAssertNil(RouteFocusModel.pickStop(requested: nil, in: [], nearestTo: point))
     }
 
+    /// Both branches pass the stop: the line drawn goes where the header says.
+    func testDrawsTheBranchTheHeaderNames() async {
+        let source = await staticSource()
+        let saggart = RouteShape(direction: 0, to: ["Saggart"], coordinates: [[53.3441, -6.2595], [53.2847, -6.4378]])
+        let tallaght = RouteShape(direction: 0, to: ["Tallaght"], coordinates: [[53.3441, -6.2595], [53.2875, -6.3746]])
+        for (headsign, expected) in [("LUAS Tallaght", tallaght), ("Saggart", saggart), ("Red Cow", saggart)] {
+            let target = RouteFocusTarget(route: route39A, mode: .bus, direction: 0, headsign: headsign, stop: FocusStop(outbound[0]))
+            let model = makeModel(target: target, staticSource: source, shapes: ["39A": [saggart, tallaght]])
+            await model.start()
+            XCTAssertEqual(model.shape?.coordinates, expected.coordinates, headsign)
+            model.stop()
+        }
+    }
+
     func testFocusRegionFitsTheNearbyPartOfTheLine() {
         let region = RouteFocusModel.focusRegion(stop: outbound[1], shape: shape0)
         // Within 800 m of Dame Street: A, B and C but not Ongar.

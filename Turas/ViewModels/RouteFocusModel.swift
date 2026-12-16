@@ -205,12 +205,12 @@ final class RouteFocusModel: ObservableObject {
         guard generation == self.generation else { return }
 
         stops = routeStops
-        shape = routeShapes.first { $0.direction == direction }
         highlightedStop = Self.pickStop(requested: requestedStop, in: routeStops, nearestTo: point ?? requestedStop?.coordinate ?? centre)
         if headsign == nil {
             let fromList = routes.first { $0.name == route.name && $0.agencyId == route.agencyId }?.headsign(for: direction)
             headsign = fromList ?? headsignLookup["\(route.name)_\(direction)"]
         }
+        shape = routeShapes.line(direction: direction, to: headsign, passing: highlightedStop?.coordinate)
         isLoading = false
     }
 

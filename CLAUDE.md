@@ -150,18 +150,34 @@ and direction. A row opens route focus with its own headsign.
 
 ## Bundled data
 
-`Turas/Resources/` holds data pre-processed from the TFI static GTFS feed (the scripts
-are not in the repo):
+`Turas/Resources/*.json` is built from the TFI static GTFS feed by one script (Python 3
+standard library, about a minute; the same zip gives the same bytes). Last built from the
+feed published on 2026-12-14. To refresh it:
 
-- `route_lookup.json`: raw route_id -> short name (412 routes). It predates TFI's current
-  free-form route_ids, so its `5242_`/`5422_` prefixes give the mode but its agency
-  prefixes are not the server's agency IDs and are ignored.
-- `headsign_lookup.json`: `"<name>_<direction>"` -> destination.
+```bash
+curl -o /tmp/gtfs.zip https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip
+python3 scripts/build_bundled_data.py /tmp/gtfs.zip
+python3 -m unittest discover -s scripts -p 'test_*.py'   # the script's tests; CI runs them
+```
+
+- `route_lookup.json`: route_id -> short name. Luas and train IDs get the prefix `5242_` /
+  `5422_`, which is all `TransportMode.from(rawRouteId:)` reads (the mode). It is not the
+  server's agency ID.
+- `headsign_lookup.json`: `"<name>_<direction>"` -> the commonest destination.
 - `route_stops.json`: short name -> `[{direction, stops: [{id, name, lat, lon, seq, t}]}]`.
-  Keyed by name only, so shared names merge both agencies' entries.
-- `route_shapes.json`: short name -> `[{direction, coordinates: [[lat, lon]]}]`,
-  Douglas-Peucker simplified. The server does not serve shapes; these stay bundled.
-  Routes 447 and 448 have stops but no shapes.
+- `route_shapes.json`: short name -> `[{direction, to, coordinates: [[lat, lon]]}]`,
+  Douglas-Peucker simplified to 16 m; `to` is the last stop's name and, if different, the
+  headsign. The server does not serve shapes; these stay bundled.
+
+A name and direction can have several lines, the same ones in both files: two agencies' (15
+shared names), Irish Rail's `rail` (14 lines), the branches of one route (Red to Tallaght and
+to Saggart, DART to Howth and to Malahide), or a main line filed with a frequent shuttle. The
+script keeps adding lines until none serves 5% more of the route's journeys (a stop and the
+destination of a departure from it). `[RouteShape].line(direction:to:passing:)` draws the one
+within 300 m of the stop that ends where the header says, else the busiest there, else the
+nearest; `RouteStopService` merges the stops.
+
+The data is the NTA's under CC BY 4.0, not MIT; keep the README's credit.
 
 Routes and stops come from the server when possible (`StaticDataStore`, JSON cache in
 `Caches/StaticData`, 7-day TTL, refreshed in the background at launch and on return to

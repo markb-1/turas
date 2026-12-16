@@ -27,6 +27,16 @@ final class RouteStopServiceTests: XCTestCase {
         ])
     }
 
+    /// Branches repeat the stops they share.
+    func testStopsSharedByTwoLinesAreListedOnce() async {
+        let service = RouteStopService(stopsByRoute: ["Red": [
+            RouteStopDirection(direction: 0, stops: [stop("A", 53.1, -6.1), stop("B", 53.2, -6.1, seq: 2)]),
+            RouteStopDirection(direction: 0, stops: [stop("A", 53.1, -6.1), stop("C", 53.3, -6.1, seq: 2)]),
+        ]])
+        let stops = await service.stops(for: "Red", direction: 0)
+        XCTAssertEqual(stops.map(\.id), ["A", "B", "C"])
+    }
+
     func testStopsForDirectionMergesEntries() async {
         let stops = await makeService().stops(for: "220", direction: 0)
         XCTAssertEqual(stops.map(\.id), ["D1", "C1"])
