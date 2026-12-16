@@ -91,29 +91,35 @@ struct RouteFocusView: View {
         .accessibilityIdentifier("focus.flip")
     }
 
-    private static let emptyMessage = "No upcoming times at this stop."
-
-    @ViewBuilder
     private var arrivalsSection: some View {
-        if focus.isLoading || (focus.arrivals.isEmpty && focus.lastUpdated == nil && focus.errorMessage == nil) {
-            StatusBanner(kind: .progress, message: "Loading times…")
-        } else if focus.arrivals.isEmpty {
-            StatusBanner(kind: focus.errorMessage == nil ? .info : .warning,
-                         message: focus.errorMessage ?? Self.emptyMessage)
-        } else {
-            TimelineView(.periodic(from: .now, by: DepartureFormatting.tick)) { _ in
-                let now = focus.now()
-                let upcoming = Upcoming.arrivals(focus.arrivals, now: now).prefix(6)
+        TimelineView(.periodic(from: .now, by: DepartureFormatting.tick)) { _ in
+            let now = focus.now()
+            let upcoming = focus.isLoading ? [] : Array(Upcoming.arrivals(focus.arrivals, now: now).prefix(6))
+            // A stack: TimelineView would overlay its content's rows otherwise.
+            VStack(spacing: Theme.cardSpacing) {
                 ForEach(upcoming) { arrival in
                     arrivalRow(arrival, now: now)
                 }
                 if upcoming.isEmpty {
-                    StatusBanner(kind: .info, message: Self.emptyMessage)
+                    emptyBanner(focus.emptyState(now: now))
+                } else if let errorMessage = focus.errorMessage {
+                    StatusBanner(kind: .warning, message: "Couldn't refresh: \(errorMessage)")
                 }
             }
-            if let errorMessage = focus.errorMessage {
-                StatusBanner(kind: .warning, message: "Couldn't refresh: \(errorMessage)")
-            }
+        }
+    }
+
+    @ViewBuilder
+    private func emptyBanner(_ state: RouteFocusModel.EmptyState) -> some View {
+        switch state {
+        case .loading:
+            StatusBanner(kind: .progress, message: "Loading times…")
+        case .noTimes:
+            StatusBanner(kind: .info, message: "No upcoming times at this stop.")
+        case .noStops:
+            EmptyView()
+        case .failed(let message):
+            StatusBanner(kind: .warning, message: message)
         }
     }
 

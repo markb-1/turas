@@ -82,9 +82,17 @@ final class RouteFocusModel: ObservableObject {
     private let clock: AppClock
     private let headsignLookup: [String: String]
     private let centre: CLLocationCoordinate2D
-    private let userLocation: CLLocationCoordinate2D?
+    /// For the walking time; HomeModel keeps it up to date.
+    @Published var userLocation: CLLocationCoordinate2D?
     private let target: RouteFocusTarget
     private var requestedStop: FocusStop?
+    /// Where the user was before a flip; nil until then.
+    private var flippedFrom: CLLocationCoordinate2D?
+    /// Why there are no stops, when the server did not answer.
+    private var stopsFailure: Error?
+    /// A rate limit since the last good answer, said only when there are no
+    /// times to show.
+    @Published private var rateLimitMessage: String?
     private var refreshTask: Task<Void, Never>?
     private var generation = 0
     /// Between `start()` and `stop()`.
@@ -151,7 +159,8 @@ final class RouteFocusModel: ObservableObject {
     /// far to walk) or from the map centre (no location).
     var stopLine: String {
         guard let stop = highlightedStop else {
-            return isLoading ? "Finding a stop…" : "No stops found for this route"
+            if isLoading { return "Finding a stop…" }
+            return stopsFailure == nil ? "No stops found for this route" : "Couldn't load the stops"
         }
         if let walkingMinutes {
             return "\(stop.name) · \(DepartureFormatting.walkText(minutes: walkingMinutes))"
@@ -160,6 +169,27 @@ final class RouteFocusModel: ObservableObject {
             return "\(stop.name) · \(DepartureFormatting.distanceText(metres: metres))"
         }
         return stop.name
+    }
+
+    /// What the panel says in place of times when none is left to show.
+    enum EmptyState: Equatable {
+        case loading
+        /// The server answered: nothing is coming at this stop.
+        case noTimes
+        /// The server answered: the route has no stops this way (the header says so).
+        case noStops
+        case failed(String)
+    }
+
+    /// How old the last good answer may be and still say what is coming: one
+    /// missed refresh. Older (back from the background), the next is due.
+    nonisolated static let maxAnswerAge: TimeInterval = 60
+
+    func emptyState(now: Date) -> EmptyState {
+        if isLoading { return .loading }
+        if let message = errorMessage ?? rateLimitMessage { return .failed(message) }
+        guard let lastUpdated, now.timeIntervalSince(lastUpdated) <= Self.maxAnswerAge else { return .loading }
+        return highlightedStop == nil ? .noStops : .noTimes
     }
 
     /// Metres from the map centre to the highlighted stop (shown when the
@@ -183,7 +213,7 @@ final class RouteFocusModel: ObservableObject {
         guard !isStopped else { return }
         isStarted = true
         await load()
-        await refresh()
+        await fetch()
         startRefreshing(immediately: false)
     }
 
@@ -217,7 +247,7 @@ final class RouteFocusModel: ObservableObject {
         guard canFlip else { return }
         refreshTask?.cancel()
         refreshTask = nil
-        let fromStop = highlightedStop
+        flippedFrom = highlightedStop?.coordinate ?? flippedFrom
         direction = 1 - direction
         headsign = direction == target.direction ? target.headsign : nil
         requestedStop = nil
@@ -225,14 +255,15 @@ final class RouteFocusModel: ObservableObject {
         vehicles = []
         lastUpdated = nil
         errorMessage = nil
-        await load(nearestTo: fromStop?.coordinate ?? centre)
-        await refresh()
+        rateLimitMessage = nil
+        await load()
+        await fetch()
         startRefreshing(immediately: false)
     }
 
     // MARK: - Loading
 
-    private func load(nearestTo point: CLLocationCoordinate2D? = nil) async {
+    private func load() async {
         isLoading = true
         generation += 1
         let generation = generation
@@ -242,14 +273,15 @@ final class RouteFocusModel: ObservableObject {
         guard generation == self.generation else { return }
         followListedDirections(listed?.directions ?? [])
         let direction = direction
-        async let loadedStops = staticData.stops(for: route, direction: direction)
+        async let loadedStops = staticData.loadStops(for: route, direction: direction)
         async let loadedShapes = shapes.shapes(for: route.name)
-        let (routeStops, routeShapes) = await (loadedStops, loadedShapes)
+        let ((routeStops, failure), routeShapes) = await (loadedStops, loadedShapes)
         guard generation == self.generation else { return }
 
+        stopsFailure = failure
         stops = routeStops
         shape = routeShapes.first { $0.direction == direction }
-        highlightedStop = Self.pickStop(requested: requestedStop, in: routeStops, nearestTo: point ?? requestedStop?.coordinate ?? centre)
+        highlightedStop = Self.pickStop(requested: requestedStop, in: routeStops, nearestTo: flippedFrom ?? centre)
         if headsign == nil {
             headsign = listed?.headsign(for: direction) ?? headsignLookup["\(route.name)_\(direction)"]
         }
@@ -259,14 +291,18 @@ final class RouteFocusModel: ObservableObject {
     /// A one-way route (77X, 126B, ...) opens in the direction it runs and
     /// cannot be flipped. A search result always asks for outbound; a row's
     /// own direction comes from the server's departures, which are newer than
-    /// the list, so it is never overruled.
+    /// the list, so it is never overruled, and stays reachable after a flip.
     private func followListedDirections(_ directions: [Int]) {
         guard directions.count == 1, let only = directions.first else { return }
-        if direction != only, target.stop == nil, direction == target.direction {
+        guard target.stop == nil else {
+            canFlip = target.direction != only
+            return
+        }
+        if direction != only {
             direction = only
             headsign = nil
         }
-        canFlip = direction != only
+        canFlip = false
     }
 
     /// The stop to highlight: the requested stop when the list has it, else
@@ -329,24 +365,37 @@ final class RouteFocusModel: ObservableObject {
         }
     }
 
-    /// Fetches the vehicles on this direction and the arrivals at the
-    /// highlighted stop. Failed arrivals keep the last answer and set a
-    /// message (not for a 429: the next tick retries); failed vehicles only
-    /// keep the last ones for `maxVehicleAge`, since the times are what the
-    /// panel is for. Does nothing while the stops are loading (the stop may be stale).
+    /// One refresh: the stops again if there are none yet, then the vehicles
+    /// and arrivals. Does nothing while the stops are loading (the stop may
+    /// be stale).
     func refresh() async {
         guard !isLoading else { return }
+        if highlightedStop == nil {
+            await load()
+        }
+        await fetch()
+    }
+
+    /// Fetches the vehicles on this direction and the arrivals at the
+    /// highlighted stop, each shown as soon as it lands.
+    private func fetch() async {
+        guard !isLoading else { return }
         let generation = generation
-        let (source, route, mode, direction, stop) = (source, route, mode, direction, highlightedStop)
-        async let fetchedVehicles = Self.result { try await Self.fetchVehicles(source: source, route: route, mode: mode, direction: direction) }
-        async let fetchedArrivals = Self.result { try await Self.fetchArrivals(source: source, route: route, mode: mode, direction: direction, stop: stop) }
-        let (nextVehicles, nextArrivals) = await (fetchedVehicles, fetchedArrivals)
-        guard generation == self.generation else { return }
-        switch nextVehicles {
-        case .success(let found):
+        async let vehicles: Void = updateVehicles(generation: generation)
+        async let arrivals: Void = updateArrivals(generation: generation)
+        _ = await (vehicles, arrivals)
+    }
+
+    /// A failure only keeps the last vehicles for `maxVehicleAge`: the times
+    /// are what the panel is for.
+    private func updateVehicles(generation: Int) async {
+        do {
+            let found = try await Self.fetchVehicles(source: source, route: route, mode: mode, direction: direction)
+            guard generation == self.generation else { return }
             vehicles = found
             vehiclesUpdated = clock.now()
-        case .failure(let error):
+        } catch {
+            guard generation == self.generation else { return }
             if !ServerErrorText.isCancellation(error) {
                 Self.logger.error("Focus vehicles failed: \(error.localizedDescription)")
             }
@@ -354,24 +403,27 @@ final class RouteFocusModel: ObservableObject {
                 vehicles = []
             }
         }
-        switch nextArrivals {
-        case .success(let found):
+    }
+
+    /// A failure keeps the last times and sets a message; a 429's shows only
+    /// when there are no times, since the next tick retries.
+    private func updateArrivals(generation: Int) async {
+        do {
+            if highlightedStop == nil, let stopsFailure { throw stopsFailure }
+            let found = try await Self.fetchArrivals(source: source, route: route, mode: mode, direction: direction, stop: highlightedStop)
+            guard generation == self.generation else { return }
             arrivals = found
             lastUpdated = clock.now()
             errorMessage = nil
-        case .failure(let error):
-            guard !ServerErrorText.isCancellation(error) else { return }
-            Self.logger.error("Focus refresh failed: \(error.localizedDescription)")
-            if case .httpError(statusCode: 429)? = error as? TurasServerError { return }
-            errorMessage = ServerErrorText.message(for: error)
-        }
-    }
-
-    private nonisolated static func result<Value: Sendable>(_ work: @Sendable () async throws -> Value) async -> Result<Value, Error> {
-        do {
-            return .success(try await work())
+            rateLimitMessage = nil
         } catch {
-            return .failure(error)
+            guard generation == self.generation, !ServerErrorText.isCancellation(error) else { return }
+            Self.logger.error("Focus refresh failed: \(error.localizedDescription)")
+            if case .httpError(statusCode: 429)? = error as? TurasServerError {
+                rateLimitMessage = ServerErrorText.message(for: error)
+            } else {
+                errorMessage = ServerErrorText.message(for: error)
+            }
         }
     }
 
