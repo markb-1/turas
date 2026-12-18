@@ -93,7 +93,8 @@ final class HomeModelTests: XCTestCase {
     /// The user location each route focus was made with.
     private var focusUserLocations: [CLLocationCoordinate2D?] = []
 
-    private func makeModel(refreshRoutes: HomeModel.RouteRefresh? = nil, staticSource: StaticDataSource = EmptyStaticSource()) -> HomeModel {
+    private func makeModel(refreshRoutes: HomeModel.RouteRefresh? = nil, staticSource: StaticDataSource = EmptyStaticSource(),
+                           shapes: [String: [RouteShape]] = [:]) -> HomeModel {
         let nearby = NearbyModel(source: nearbySource, clock: clock.appClock)
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaces(), clock: clock.appClock)
         let stations = StationStore(source: stationSource)
@@ -104,7 +105,7 @@ final class HomeModelTests: XCTestCase {
         return HomeModel(nearby: nearby, search: search, stations: stations, location: location, refreshRoutes: refreshRoutes, makeFocus: { [weak self] target, centre, userLocation in
             self?.focusUserLocations.append(userLocation)
             return RouteFocusModel(target: target, centre: centre, userLocation: userLocation, source: focusSource,
-                                   staticData: store, shapes: RouteShapeService(shapes: [:]), clock: clock.appClock, headsignLookup: [:])
+                                   staticData: store, shapes: RouteShapeService(shapes: shapes), clock: clock.appClock, headsignLookup: [:])
         }, makeStop: { target, userLocation in
             StopModel(target: target, userLocation: userLocation, source: stopSource, clock: clock.appClock)
         })
@@ -236,6 +237,19 @@ final class HomeModelTests: XCTestCase {
         let model = await openOnOldFix()
         await landFix()
         assertCentre(model.cameraPosition, is: collegeGreen)
+    }
+
+    func testTappingMergedStopsZoomsInOnThemAndALateFixLeavesThatBe() async throws {
+        let model = await openOnOldFix()
+        let pins = [dameStreetStop, StopTarget(id: "next", name: "Dame Street (opposite)", lat: SampleData.dameStreet.lat + 0.0001,
+                                               lon: SampleData.dameStreet.lon, mode: .bus)].map { HomeModel.MapPin(target: $0, isHighlighted: false) }
+        let group = try XCTUnwrap(MapLayout.pinGroups(pins, metresPerPoint: 2).first)
+        XCTAssertEqual(group.pins.count, 2)
+        model.spread(group)
+        assertCentre(model.cameraPosition, is: group.coordinate)
+        XCTAssertLessThan(model.cameraPosition.region?.span.latitudeDelta ?? 1, HomeModel.homeSpan.latitudeDelta / 4, "close enough to tell them apart")
+        await landFix()
+        assertCentre(model.cameraPosition, is: group.coordinate, "the user chose this place")
     }
 
     func testLateFixLeavesAnOpenStopAndMovesWhereBackGoes() async {
@@ -416,6 +430,95 @@ final class HomeModelTests: XCTestCase {
         await drain()
         XCTAssertEqual(model.cameraPosition, .automatic)
         model.closeFocus()
+    }
+
+    /// 39A's line runs east through the stop at Ongar; a bus 2.3 km out is the next one coming.
+    private var lineThroughOngar: [String: [RouteShape]] {
+        ["39A": [RouteShape(direction: 0, coordinates: stride(from: -6.50, through: -6.40, by: 0.005).map { [53.3990, $0] }),
+                 RouteShape(direction: 1, coordinates: stride(from: -6.40, through: -6.50, by: -0.005).map { [53.3990, $0] })]]
+    }
+
+    private func bus(_ id: String, lon: Double, direction: Int = 0) -> Vehicle {
+        Vehicle(id: id, tripId: id, routeId: "39A", agencyId: "1", headsign: nil, direction: direction,
+                latitude: 53.3990, longitude: lon, bearing: 90, timestamp: clock.now, mode: .bus)
+    }
+
+    private func westEdge(_ position: MapCameraPosition) -> Double {
+        guard let region = position.region else { return .nan }
+        return region.center.longitude - region.span.longitudeDelta / 2
+    }
+
+    func testRouteCameraTakesInTheNextBusOnceItIsKnown() async throws {
+        let model = makeModel(staticSource: StopsSource(), shapes: lineThroughOngar)
+        await focusSource.setVehicles([bus("next", lon: -6.47)])
+        await focusSource.holdVehicles()
+        model.selectRouteResult(route39A)
+        await waitUntil { self.focusSource.vehicleFetchCount == 1 }
+        await drain()
+        XCTAssertGreaterThan(westEdge(model.cameraPosition), -6.47, "first the stop and the line leading to it")
+        await focusSource.releaseVehicles()
+        await waitUntil { self.clock.sleeperCount == 1 }
+        await drain()
+        XCTAssertLessThan(westEdge(model.cameraPosition), -6.47, "then out to the bus coming")
+        let framed = model.cameraPosition
+        await focusSource.setVehicles([bus("next", lon: -6.49)])
+        try await XCTUnwrap(model.focus).refresh()
+        XCTAssertEqual(model.cameraPosition, framed, "once: the camera does not follow every refresh")
+        model.closeFocus()
+    }
+
+    func testRouteCameraFramesTheOtherDirectionAfterAFlipButNotAPanMadeDuringIt() async throws {
+        let source = StopsSource()
+        let model = makeModel(staticSource: source, shapes: lineThroughOngar)
+        model.selectRouteResult(route39A)
+        await waitUntil { self.clock.sleeperCount == 1 }
+
+        await source.hold()
+        let flip = Task { await model.flipFocus() }
+        await waitUntil { source.fetches.value == 2 }
+        pan(model, to: howth)
+        await source.release()
+        await flip.value
+        XCTAssertEqual(model.focus?.direction, 1)
+        XCTAssertEqual(model.cameraPosition, .automatic, "a pan made while it loads wins")
+
+        await model.flipFocus()
+        XCTAssertEqual(model.focus?.direction, 0)
+        assertCentre(model.cameraPosition, is: try XCTUnwrap(model.focus?.focusRegion?.center),
+                     "⇄ asks for the other line, so it is framed even after a pan")
+        model.closeFocus()
+    }
+
+    // MARK: - Mode zoom
+
+    private func span(_ position: MapCameraPosition) -> Double? {
+        position.region?.span.latitudeDelta
+    }
+
+    func testRailTabsZoomOutToShowTheirCircleAndBusZoomsBackIn() {
+        let model = makeModel()
+        model.mapCameraSettled(centre: collegeGreen, span: HomeModel.homeSpan)
+        model.selectMode(.train)
+        assertCentre(model.cameraPosition, is: collegeGreen, "the timeline's place stays")
+        XCTAssertEqual(span(model.cameraPosition), HomeModel.span(for: .train).latitudeDelta)
+        XCTAssertGreaterThan(HomeModel.span(for: .train).latitudeDelta * 111_320 * (1 - RouteFocusModel.searchFieldShare),
+                             2 * TransportMode.train.nearbyRadiusMetres, "the 800 m circle fits below the search field")
+        model.mapCameraSettled(centre: collegeGreen, span: HomeModel.span(for: .train))
+        model.selectMode(.luas)
+        XCTAssertEqual(span(model.cameraPosition), HomeModel.span(for: .luas).latitudeDelta)
+        model.selectMode(.bus)
+        XCTAssertEqual(span(model.cameraPosition), HomeModel.homeSpan.latitudeDelta, "untouched, so back to the bus zoom")
+    }
+
+    func testTabsKeepAZoomTheUserChose() {
+        let model = makeModel()
+        let wide = MKCoordinateSpan(latitudeDelta: 0.1, longitudeDelta: 0.1)
+        model.cameraPosition = .automatic // a pinch
+        model.mapCameraSettled(centre: collegeGreen, span: wide)
+        model.selectMode(.train)
+        XCTAssertEqual(model.cameraPosition, .automatic, "already shows the circle")
+        model.selectMode(.bus)
+        XCTAssertEqual(model.cameraPosition, .automatic, "zoomed out by hand: stays out")
     }
 
     func testFixThatNeverComesLeavesAnOpenStop() async {

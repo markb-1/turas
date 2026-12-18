@@ -48,6 +48,35 @@ enum GeoUtils {
         return nearest
     }
 
+    /// Where a point lies along a line: metres from the line's start to the
+    /// nearest place on it, and metres off it there. Flat-earth around the
+    /// line's start (fine for a city's worth of line); nil for an empty line.
+    static func position(of point: CLLocationCoordinate2D, along line: [CLLocationCoordinate2D]) -> (along: Double, offset: Double)? {
+        guard let origin = line.first else { return nil }
+        let metresPerDegree = 6_371_000.0 * .pi / 180
+        let east = metresPerDegree * cos(origin.latitude * .pi / 180)
+        func flat(_ c: CLLocationCoordinate2D) -> (x: Double, y: Double) {
+            ((c.longitude - origin.longitude) * east, (c.latitude - origin.latitude) * metresPerDegree)
+        }
+        let p = flat(point)
+        var best = (along: 0.0, offset: hypot(p.x, p.y))
+        var start = 0.0
+        var a = flat(origin)
+        for next in line.dropFirst() {
+            let b = flat(next)
+            let (dx, dy) = (b.x - a.x, b.y - a.y)
+            let length = hypot(dx, dy)
+            if length > 0 {
+                let t = min(1, max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (length * length)))
+                let offset = hypot(a.x + t * dx - p.x, a.y + t * dy - p.y)
+                if offset < best.offset { best = (start + t * length, offset) }
+            }
+            start += length
+            a = b
+        }
+        return best
+    }
+
     /// Eight-point compass name ("north", "south-east", ...) for a bearing
     /// in degrees clockwise from north.
     static func compassDirection(forBearing bearing: Double) -> String {

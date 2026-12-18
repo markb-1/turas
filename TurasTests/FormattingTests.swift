@@ -37,6 +37,7 @@ final class FormattingTests: XCTestCase {
         XCTAssertEqual(RouteName.display("DART"), "DART")
         XCTAssertEqual(AccessibilityText.route(name: "220", operatorName: "Bus Éireann"), "Route 220, Bus Éireann")
         XCTAssertEqual(AccessibilityText.stop(name: "Parnell Square"), "Stop, Parnell Square")
+        XCTAssertEqual(AccessibilityText.stops(names: ["College Green", "Dame Street"]), "2 stops: College Green, Dame Street")
     }
 
     func testArrivalLabel() {

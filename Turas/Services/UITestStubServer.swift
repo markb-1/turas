@@ -60,8 +60,8 @@ enum UITestStubServer {
         switch mode {
         case "luas":
             return """
-            {"stops": [{"id": "LUAS-ABB", "name": "Abbey Street", "lat": 53.3452, "lon": -6.2580, "distance_m": 160}],
-             "departures": [{"route": "Red", "agency_id": "10000", "direction": 0, "headsign": "Tallaght", "stop_id": "LUAS-ABB", "distance_m": 160,
+            {"stops": [{"id": "LUAS-ABB", "name": "Abbey Street", "lat": 53.3486, "lon": -6.2584, "distance_m": 510}],
+             "departures": [{"route": "Red", "agency_id": "10000", "direction": 0, "headsign": "Tallaght", "stop_id": "LUAS-ABB", "distance_m": 510,
                              "times": [\(time(3)), \(time(9)), \(time(15))]}]}
             """
         case "train":
@@ -132,14 +132,14 @@ enum UITestStubServer {
         """
     }
 
-    /// Every station of a mode. The Luas stations sit within 250 m of
-    /// College Green so their pins are on screen at the home zoom.
+    /// Every station of a mode, where they really are: within the Luas
+    /// tab's 800 m of College Green, clear of the user's dot.
     private static func stations(mode: String) -> (status: Int, json: String) {
         switch mode {
         case "luas":
             return (200, """
-            [{"id": "LUAS-ABB", "name": "Abbey Street", "lat": 53.3452, "lon": -6.2580},
-             {"id": "LUAS-JER", "name": "Jervis", "lat": 53.3449, "lon": -6.2625}]
+            [{"id": "LUAS-ABB", "name": "Abbey Street", "lat": 53.3486, "lon": -6.2584},
+             {"id": "LUAS-JER", "name": "Jervis", "lat": 53.3478, "lon": -6.2660}]
             """)
         case "train":
             return (200, """
@@ -184,7 +184,7 @@ enum UITestStubServer {
             """)
         case "LUAS-ABB":
             return (200, """
-            {"stop": \(stop("LUAS-ABB", "Abbey Street", code: nil, lat: 53.3452, lon: -6.2580, mode: "luas")),
+            {"stop": \(stop("LUAS-ABB", "Abbey Street", code: nil, lat: 53.3486, lon: -6.2584, mode: "luas")),
              "departures": [
                {"route": "Red", "agency_id": "10000", "direction": 0, "headsign": "Tallaght", "stop_id": "LUAS-ABB", "distance_m": 0,
                 "times": [\(time(3)), \(time(9)), \(time(15))]},
@@ -194,7 +194,7 @@ enum UITestStubServer {
             """)
         case "LUAS-JER":
             return (200, """
-            {"stop": \(stop("LUAS-JER", "Jervis", code: nil, lat: 53.3449, lon: -6.2625, mode: "luas")),
+            {"stop": \(stop("LUAS-JER", "Jervis", code: nil, lat: 53.3478, lon: -6.2660, mode: "luas")),
              "departures": [
                {"route": "Red", "agency_id": "10000", "direction": 0, "headsign": "Tallaght", "stop_id": "LUAS-JER", "distance_m": 0,
                 "times": [\(time(5)), \(time(11))]}

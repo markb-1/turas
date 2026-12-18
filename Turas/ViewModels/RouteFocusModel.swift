@@ -59,8 +59,17 @@ struct RouteFocusTarget: Hashable, Sendable {
 @MainActor
 final class RouteFocusModel: ObservableObject {
     static let refreshInterval: Duration = .seconds(30)
-    /// How much of the line around the stop the camera fits, in metres.
-    nonisolated static let focusRadius: Double = 800
+    /// How much of the line the camera fits, in metres: the way the
+    /// vehicles come to the stop, and a little past it.
+    nonisolated static let leadInMetres: Double = 1200
+    nonisolated static let runOnMetres: Double = 400
+    /// The next vehicle coming is framed too when it is this close (along
+    /// the line), so the user sees it approach.
+    nonisolated static let approachMetres: Double = 5000
+    /// A vehicle further than this from the line is on another road.
+    nonisolated static let onLineMetres: Double = 100
+    /// A stop this near the drawn line is on it (stops sit beside the road).
+    nonisolated static let lineStopMetres: Double = 60
 
     let route: RouteRef
     let mode: TransportMode
@@ -68,6 +77,9 @@ final class RouteFocusModel: ObservableObject {
     @Published private(set) var direction: Int
     @Published private(set) var headsign: String?
     @Published private(set) var stops: [RouteStop] = []
+    /// The stops on the drawn line, for the map: a route's list can hold
+    /// another branch's.
+    @Published private(set) var lineStops: [RouteStop] = []
     @Published private(set) var shape: RouteShape?
     @Published private(set) var highlightedStop: RouteStop?
     @Published private(set) var vehicles: [Vehicle] = []
@@ -86,9 +98,13 @@ final class RouteFocusModel: ObservableObject {
     private let centre: CLLocationCoordinate2D
     /// For the walking time; HomeModel keeps it up to date.
     @Published var userLocation: CLLocationCoordinate2D?
-    /// Called once, as soon as there is a stop to show (and its line):
-    /// after the first load, or the retry that finds one.
-    var onStopFound: (() -> Void)?
+    /// Where the camera should go, said as soon as there is a stop to show
+    /// (after a load: opening, ⇄, or the retry that finds one), and once more
+    /// when the first vehicles after it put the next one coming outside it.
+    /// HomeModel decides whether the user's own moves win.
+    var onRegion: ((MKCoordinateRegion) -> Void)?
+    /// The last region said, until the first vehicles after a load answer.
+    private var regionAwaitingVehicles: MKCoordinateRegion?
     private let target: RouteFocusTarget
     private var requestedStop: FocusStop?
     /// Where the user was before a flip; nil until then.
@@ -189,14 +205,35 @@ final class RouteFocusModel: ObservableObject {
     /// other branches' times in one row, and the screen must
     /// not show fewer than the row did. All of them when none matches.
     func upcoming(now: Date) -> [StopArrival] {
+        listed(now: now).arrivals
+    }
+
+    /// The upcoming arrivals, and the destination they were narrowed to (nil
+    /// when they were not).
+    private func listed(now: Date) -> (arrivals: [StopArrival], destination: String?) {
         let all = Upcoming.arrivals(arrivals, now: now)
-        guard requestedStop != nil, let destination = target.headsign, !destination.isEmpty else { return all }
+        guard requestedStop != nil, let destination = target.headsign, !destination.isEmpty else { return (all, nil) }
         let matching = Set(all.filter { arrival in
             guard let headsign = arrival.headsign, !headsign.isEmpty else { return true }
             return headsign == destination // the server spells both the same
         }.map(\.id))
-        guard !matching.isEmpty else { return all }
-        return all.filter { matching.contains($0.id) || target.rowTrips.contains($0.id) }
+        guard !matching.isEmpty else { return (all, nil) }
+        return (all.filter { matching.contains($0.id) || target.rowTrips.contains($0.id) }, destination)
+    }
+
+    /// The vehicles to draw, by the same rule as the times: opened from a
+    /// row, those going to its destination (or not saying), and those on a
+    /// listed trip; no Howth trains on a Malahide map. Every one when the
+    /// times are not narrowed. The vehicle feed spells destinations its own
+    /// way ("UCD Belfield"), so a name that is part of the other counts.
+    func mapVehicles(now: Date) -> [Vehicle] {
+        let (listed, destination) = listed(now: now)
+        guard let destination else { return vehicles }
+        let trips = Set(listed.map(\.id))
+        return vehicles.filter { vehicle in
+            guard let headsign = vehicle.headsign, !headsign.isEmpty else { return true }
+            return trips.contains(vehicle.tripId) || DestinationMatch(headsign, destination) != .different
+        }
     }
 
     /// What the panel says in place of times when none is left to show.
@@ -227,10 +264,11 @@ final class RouteFocusModel: ObservableObject {
         return Int(Self.distance(from: centre, to: stop).rounded())
     }
 
-    /// The camera for this focus: the stop and the nearby part of the line.
+    /// The camera for this focus: the stop, the line leading to it and the
+    /// next vehicle coming.
     var focusRegion: MKCoordinateRegion? {
         guard let stop = highlightedStop else { return nil }
-        return Self.focusRegion(stop: stop, shape: shape)
+        return Self.focusRegion(stop: stop, shape: shape, vehicles: mapVehicles(now: clock.now()))
     }
 
     // MARK: - Lifecycle
@@ -313,11 +351,18 @@ final class RouteFocusModel: ObservableObject {
             headsign = listed?.headsign(for: direction) ?? headsignLookup["\(route.name)_\(direction)"] ?? routeStops.last?.name
         }
         shape = routeShapes.line(direction: direction, to: headsign, passing: highlightedStop?.coordinate)
+        lineStops = Self.stops(routeStops, on: shape)
         isLoading = false
-        if highlightedStop != nil {
-            onStopFound?()
-            onStopFound = nil
+        regionAwaitingVehicles = focusRegion
+        if let region = regionAwaitingVehicles {
+            onRegion?(region)
         }
+    }
+
+    /// The stops within `lineStopMetres` of the line; all of them with no line.
+    nonisolated static func stops(_ stops: [RouteStop], on shape: RouteShape?) -> [RouteStop] {
+        guard let line = shape?.clCoordinates, !line.isEmpty else { return stops }
+        return stops.filter { GeoUtils.distance(from: $0.coordinate, toLine: line) <= lineStopMetres }
     }
 
     /// A one-way route (77X, 126B, ...) opens in the direction it runs and
@@ -351,24 +396,59 @@ final class RouteFocusModel: ObservableObject {
         GeoUtils.straightLineDistance(lat1: point.latitude, lon1: point.longitude, lat2: stop.lat, lon2: stop.lon)
     }
 
-    /// A region fitting the stop and the shape points within `focusRadius`
-    /// of it, padded 30%; just the stop (0.008° span) when there is no line.
-    nonisolated static func focusRegion(stop: RouteStop, shape: RouteShape?) -> MKCoordinateRegion {
-        let near = (shape?.clCoordinates ?? []).filter { distance(from: $0, to: stop) <= focusRadius }
-        guard !near.isEmpty else {
+    /// The share of the map's height the search field covers at the top.
+    nonisolated static let searchFieldShare: Double = 0.26
+
+    /// A region fitting the stop, the line from `leadInMetres` before it to
+    /// `runOnMetres` after it, and the next vehicle coming along the line
+    /// within `approachMetres`; padded, and raised so the search field does
+    /// not cover the top of it. Just the stop (0.008° span) with no line.
+    nonisolated static func focusRegion(stop: RouteStop, shape: RouteShape?, vehicles: [Vehicle]) -> MKCoordinateRegion {
+        let line = shape?.clCoordinates ?? []
+        guard let stopAt = GeoUtils.position(of: stop.coordinate, along: line) else {
             return MKCoordinateRegion(center: stop.coordinate, span: MKCoordinateSpan(latitudeDelta: 0.008, longitudeDelta: 0.008))
         }
-        let points = near + [stop.coordinate]
+        var points = [stop.coordinate]
+        // Every vertex in the window, and the line's ends at it: a long
+        // straight segment can carry it from one vertex to the next.
+        var along = 0.0
+        let window = (stopAt.along - leadInMetres)...(stopAt.along + runOnMetres)
+        for (a, b) in zip(line, line.dropFirst()) {
+            let length = distance(from: a, to: b)
+            for t in stride(from: 0.0, through: 1.0, by: 0.25) where window.contains(along + t * length) {
+                points.append(CLLocationCoordinate2D(latitude: a.latitude + t * (b.latitude - a.latitude),
+                                                     longitude: a.longitude + t * (b.longitude - a.longitude)))
+            }
+            along += length
+        }
+        if let next = nextVehicle(to: stopAt.along, on: line, of: vehicles) {
+            points.append(next.coordinate)
+        }
         let latitudes = points.map(\.latitude), longitudes = points.map(\.longitude)
         let (minLat, maxLat) = (latitudes.min() ?? stop.lat, latitudes.max() ?? stop.lat)
         let (minLon, maxLon) = (longitudes.min() ?? stop.lon, longitudes.max() ?? stop.lon)
+        // The visible part is below the search field: 25% padding in it.
+        let latitudeSpan = max(0.004, (maxLat - minLat) * 1.25 / (1 - searchFieldShare))
         return MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2, longitude: (minLon + maxLon) / 2),
-            span: MKCoordinateSpan(
-                latitudeDelta: max(0.005, (maxLat - minLat) * 1.3),
-                longitudeDelta: max(0.005, (maxLon - minLon) * 1.3)
-            )
+            center: CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2 + latitudeSpan * searchFieldShare / 2,
+                                           longitude: (minLon + maxLon) / 2),
+            span: MKCoordinateSpan(latitudeDelta: latitudeSpan, longitudeDelta: max(0.004, (maxLon - minLon) * 1.3))
         )
+    }
+
+    /// The vehicle on the line nearest before `stopAlong` (metres along it),
+    /// within `approachMetres`.
+    nonisolated static func nextVehicle(to stopAlong: Double, on line: [CLLocationCoordinate2D], of vehicles: [Vehicle]) -> Vehicle? {
+        let coming = vehicles.compactMap { vehicle -> (vehicle: Vehicle, gap: Double)? in
+            guard let at = GeoUtils.position(of: vehicle.coordinate, along: line), at.offset <= onLineMetres else { return nil }
+            let gap = stopAlong - at.along
+            return gap > 0 && gap <= approachMetres ? (vehicle, gap) : nil
+        }
+        return coming.min { $0.gap < $1.gap }?.vehicle
+    }
+
+    private nonisolated static func distance(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
+        GeoUtils.straightLineDistance(lat1: a.latitude, lon1: a.longitude, lat2: b.latitude, lon2: b.longitude)
     }
 
     // MARK: - Refreshing
@@ -426,6 +506,7 @@ final class RouteFocusModel: ObservableObject {
             guard generation == self.generation else { return }
             vehicles = found
             vehiclesUpdated = clock.now()
+            frameTheNextVehicle()
         } catch {
             guard generation == self.generation else { return }
             if !ServerErrorText.isCancellation(error) {
@@ -435,6 +516,18 @@ final class RouteFocusModel: ObservableObject {
                 vehicles = []
             }
         }
+    }
+
+    /// The first vehicles after a load: a new region if the next one coming
+    /// is outside the one said.
+    private func frameTheNextVehicle() {
+        guard let said = regionAwaitingVehicles, let stop = highlightedStop, let region = focusRegion else { return }
+        regionAwaitingVehicles = nil
+        let line = shape?.clCoordinates ?? []
+        guard let stopAt = GeoUtils.position(of: stop.coordinate, along: line),
+              let next = Self.nextVehicle(to: stopAt.along, on: line, of: mapVehicles(now: clock.now())),
+              !said.contains(next.coordinate) else { return }
+        onRegion?(region)
     }
 
     /// A failure keeps the last times and sets a message; a 429's shows only
@@ -478,5 +571,12 @@ final class RouteFocusModel: ObservableObject {
             return try await source.fetchLuasArrivals(stopId: stop.id, direction: direction, routeName: route.name)
         }
         return try await source.fetchArrivals(stopId: stop.id, route: route, direction: direction)
+    }
+}
+
+private extension MKCoordinateRegion {
+    func contains(_ point: CLLocationCoordinate2D) -> Bool {
+        abs(point.latitude - center.latitude) <= span.latitudeDelta / 2
+            && abs(point.longitude - center.longitude) <= span.longitudeDelta / 2
     }
 }

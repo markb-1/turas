@@ -46,7 +46,10 @@ final class ComponentRenderTests: XCTestCase {
         render(PrimingCard(onAllow: {}, onNotNow: {}))
         render(StatusBanner(kind: .warning, message: "Updated 3 min ago", actionTitle: "Retry", action: {}))
         render(StatusBanner(kind: .progress, message: "Turas is starting up…"))
-        render(BusAnnotationView(routeId: "DART", bearing: 90, mode: .train))
+        render(VehicleMarker(mode: .train, route: "DART", bearing: 90))
+        render(VehicleMarker(mode: .bus, route: "39A", bearing: nil))
+        render(StopPin(name: "", showsLabel: false, count: 3))
+        render(RouteStopDot(tint: Theme.luasRed))
     }
     func testTimelineEmptyMessageNamesTheRadius() {
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .bus), "Nothing leaving within 300 m in the next 90 min. Try another mode or move the map.")
@@ -67,11 +70,11 @@ final class ComponentRenderTests: XCTestCase {
         let store = StaticDataStore(source: EmptyStaticSource(), bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
         let focus = RouteFocusModel(target: target, centre: centre, userLocation: nil,
                                     source: FakeFocusSource(), staticData: store, shapes: RouteShapeService(shapes: [:]), clock: clock.appClock, headsignLookup: [:])
-        render(RouteFocusView(focus: focus, onBack: {}))
+        render(RouteFocusView(focus: focus, onBack: {}, onFlip: {}))
         let stop = StopModel(target: StopTarget(SampleData.collegeGreen, mode: .bus), userLocation: nil,
                              source: FakeStopSource(), clock: clock.appClock)
         render(StopView(stop: stop, onBack: {}, onSelect: { _ in }))
-        render(RouteFocusView(focus: focus, onBack: {}, backLabel: "Back to stop"))
+        render(RouteFocusView(focus: focus, onBack: {}, onFlip: {}, backLabel: "Back to stop"))
     }
 
     func testHomeViewRendersEveryScreen() async {

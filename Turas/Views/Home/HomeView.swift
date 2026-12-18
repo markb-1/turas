@@ -14,15 +14,34 @@ struct HomeView: View {
     /// The stop the stop view is showing (nil while route focus covers it).
     private var stopTarget: StopTarget? { model.screen.stopTarget }
 
+    /// The screen's height without the keyboard: the map's height comes
+    /// from it, so the keyboard never resizes the map.
+    @State private var fullHeight: CGFloat = 0
+
+    /// The map is half the screen; the panel is the lower half of the space
+    /// above the keyboard, covering the foot of the map while the keyboard is
+    /// up. (Halving the map with the keyboard instead made MapKit drop the
+    /// route screen's camera move and stop pins when a search result opened
+    /// it as the keyboard went.)
     var body: some View {
         GeometryReader { proxy in
-            VStack(spacing: 0) {
+            ZStack(alignment: .top) {
                 mapSection
-                    .frame(height: proxy.size.height / 2)
+                    .frame(height: (fullHeight > 0 ? fullHeight : proxy.size.height) / 2)
                 panel
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    .frame(height: proxy.size.height / 2, alignment: .top)
                     .background(Theme.surface)
+                    .offset(y: proxy.size.height / 2)
             }
+        }
+        .background {
+            GeometryReader { full in
+                Color.clear
+                    .onAppear { fullHeight = full.size.height }
+                    .onChange(of: full.size.height) { _, height in fullHeight = height }
+            }
+            .ignoresSafeArea(.keyboard)
         }
         .background(Theme.surface)
         .onAppear { model.onAppear() }
@@ -121,9 +140,9 @@ struct HomeView: View {
             } else if isInFocus, let focus = model.focus {
                 Group {
                     if model.stop != nil {
-                        RouteFocusView(focus: focus, onBack: model.closeFocus, backLabel: "Back to stop")
+                        RouteFocusView(focus: focus, onBack: model.closeFocus, onFlip: model.flipFocus, backLabel: "Back to stop")
                     } else {
-                        RouteFocusView(focus: focus, onBack: model.closeFocus)
+                        RouteFocusView(focus: focus, onBack: model.closeFocus, onFlip: model.flipFocus)
                     }
                 }
                 .gesture(
@@ -179,15 +198,15 @@ struct HomeView: View {
 /// of a drag re-render the map and its overlay, not the panel below.
 private struct HomeMap: View {
     @ObservedObject var model: HomeModel
-    /// Pin labels show when the camera is close enough to read them.
-    @State private var showsPinLabels = false
+    /// Metres per point, in steps (`MapLayout`): how pins merge and which
+    /// names and route stops show. Nil until the camera first reports.
+    @State private var metresPerPoint: Double?
     /// The camera is moving (a drag or an animation): the centre marker lifts.
     @State private var isMapMoving = false
     /// Where the camera is right now, for the radius circle; `model.centre`
     /// only updates when the camera settles.
     @State private var liveCentre: CLLocationCoordinate2D?
-
-    private static let labelDistance: Double = 1200
+    @State private var mapWidth: Double = 0
 
     /// The marker is an overlay on the map itself, so its tip is the map's
     /// true centre.
@@ -198,6 +217,13 @@ private struct HomeMap: View {
                     CentreMarker(isLifted: isMapMoving)
                 }
             }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { mapWidth = proxy.size.width }
+                        .onChange(of: proxy.size.width) { _, width in mapWidth = width }
+                }
+            }
     }
 
     private var map: some View {
@@ -205,34 +231,18 @@ private struct HomeMap: View {
             UserAnnotation()
 
             if model.screen.isFocus, let focus = model.focus {
-                if let shape = focus.shape {
-                    MapPolyline(coordinates: shape.clCoordinates)
-                        .stroke(Theme.lineColor(mode: focus.mode, route: focus.route.name).opacity(0.7), lineWidth: 4)
-                }
-                ForEach(focus.vehicles) { vehicle in
-                    Annotation(vehicle.routeId, coordinate: vehicle.coordinate) {
-                        BusAnnotationView(routeId: vehicle.routeId, bearing: vehicle.bearing, mode: vehicle.mode)
-                            .accessibilityLabel(AccessibilityText.vehicle(mode: vehicle.mode, routeId: vehicle.routeId, bearing: vehicle.bearing))
-                    }
-                    .annotationTitles(.hidden)
-                }
-                if let stop = focus.highlightedStop {
-                    Annotation(stop.name, coordinate: stop.coordinate) {
-                        StopPin(name: stop.name, showsLabel: true, isHighlighted: true)
-                            .accessibilityLabel(AccessibilityText.stop(name: stop.name))
-                            .accessibilityIdentifier("map.focusStop")
-                    }
-                    .annotationTitles(.hidden)
-                }
+                routeContent(focus)
             } else {
                 if model.screen.mapFollowsTimeline {
                     // The mode's radius around the marker: what the timeline looks at.
                     MapCircle(center: liveCentre ?? model.centre, radius: model.mode.nearbyRadiusMetres)
-                        .foregroundStyle(Theme.brand.opacity(0.08))
-                        .stroke(Theme.brand.opacity(0.35), lineWidth: 1)
+                        .foregroundStyle(Theme.brand.opacity(0.07))
+                        .stroke(Theme.brand.opacity(0.3), lineWidth: 1)
                 }
-                ForEach(model.mapPins) { pin in
-                    pinAnnotation(pin)
+                ForEach(MapLayout.pinGroups(model.mapPins, metresPerPoint: metresPerPoint,
+                                            hidingBeyond: MapLayout.pinScaleLimit(for: model.mode),
+                                            namingWithin: MapLayout.labelScale(for: model.mode))) { group in
+                    pinAnnotation(group)
                 }
             }
         }
@@ -243,30 +253,83 @@ private struct HomeMap: View {
                 isMapMoving = true
                 model.mapStartedMoving()
             }
-            let close = context.camera.distance < Self.labelDistance
-            if close != showsPinLabels {
-                showsPinLabels = close
-            }
+            updateScale(context.region)
         }
         .onMapCameraChange(frequency: .onEnd) { context in
             liveCentre = context.region.center
             isMapMoving = false
+            updateScale(context.region)
             // The span lets closing the stop view or focus restore the user's zoom.
             model.mapCameraSettled(centre: context.region.center, span: context.region.span)
         }
         .accessibilityIdentifier("home.map")
     }
 
-    /// A stop pin: tapping it opens the stop view (or switches it to this stop).
-    private func pinAnnotation(_ pin: HomeModel.MapPin) -> some MapContent {
-        Annotation(pin.target.name, coordinate: pin.target.coordinate) {
-            StopPin(name: pin.target.name, showsLabel: showsPinLabels || pin.isHighlighted, isHighlighted: pin.isHighlighted)
-                .onTapGesture { model.openStop(pin.target) }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(AccessibilityText.stop(name: pin.target.name))
-                .accessibilityHint("Shows departures from this stop")
-                .accessibilityAddTraits(pin.isHighlighted ? [.isButton, .isSelected] : .isButton)
-                .accessibilityIdentifier("map.pin.\(pin.id)")
+    private func updateScale(_ region: MKCoordinateRegion) {
+        let scale = MapLayout.metresPerPoint(span: region.span, latitude: region.center.latitude, width: mapWidth)
+        if scale != metresPerPoint {
+            metresPerPoint = scale
+        }
+    }
+
+    /// The route screen: the line (cased so it reads on any map), its stops,
+    /// the vehicles going the screen's way and the open stop on top.
+    @MapContentBuilder
+    private func routeContent(_ focus: RouteFocusModel) -> some MapContent {
+        let tint = Theme.mapLineColor(mode: focus.mode, route: focus.route.name)
+        if let shape = focus.shape {
+            let line = shape.clCoordinates
+            MapPolyline(coordinates: line)
+                .stroke(Theme.card, style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
+            MapPolyline(coordinates: line)
+                .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+        }
+        ForEach(MapLayout.routeStops(focus.lineStops, open: focus.highlightedStop?.id, metresPerPoint: metresPerPoint), id: \.id) { stop in
+            Annotation(stop.name, coordinate: stop.coordinate, anchor: .center) {
+                RouteStopDot(tint: tint)
+            }
+            .annotationTitles(.hidden)
+        }
+        ForEach(focus.mapVehicles(now: focus.now())) { vehicle in
+            Annotation(vehicle.routeId, coordinate: vehicle.coordinate, anchor: .center) {
+                VehicleMarker(mode: vehicle.mode, route: vehicle.routeId, bearing: vehicle.bearing)
+                    .accessibilityLabel(AccessibilityText.vehicle(mode: vehicle.mode, routeId: vehicle.routeId, bearing: vehicle.bearing))
+                    .accessibilityIdentifier("map.vehicle.\(vehicle.id)")
+            }
+            .annotationTitles(.hidden)
+        }
+        if let stop = focus.highlightedStop {
+            Annotation(stop.name, coordinate: stop.coordinate, anchor: .center) {
+                StopPin(name: stop.name, showsLabel: true, isHighlighted: true, tint: tint)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(AccessibilityText.stop(name: stop.name))
+                    .accessibilityIdentifier("map.focusStop")
+            }
+            .annotationTitles(.hidden)
+        }
+    }
+
+    /// A stop pin: tapping it opens the stop view (or switches it to this
+    /// stop). A dot for several stops zooms in until they come apart.
+    private func pinAnnotation(_ group: MapLayout.PinGroup) -> some MapContent {
+        Annotation(group.pins[0].target.name, coordinate: group.coordinate, anchor: .center) {
+            if group.pins.count == 1, let pin = group.pins.first {
+                StopPin(name: pin.target.name, showsLabel: group.showsLabel, isHighlighted: pin.isHighlighted)
+                    .onTapGesture { model.openStop(pin.target) }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(AccessibilityText.stop(name: pin.target.name))
+                    .accessibilityHint("Shows departures from this stop")
+                    .accessibilityAddTraits(pin.isHighlighted ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityIdentifier("map.pin.\(pin.id)")
+            } else {
+                StopPin(name: "", showsLabel: false, count: group.pins.count)
+                    .onTapGesture { model.spread(group) }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(AccessibilityText.stops(names: group.pins.map(\.target.name)))
+                    .accessibilityHint("Zooms in to show each stop")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier("map.group.\(group.id)")
+            }
         }
         .annotationTitles(.hidden)
     }

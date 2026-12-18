@@ -53,6 +53,12 @@ final class HomeModel: ObservableObject {
     static let cityCentre = CLLocationCoordinate2D(latitude: 53.3472, longitude: -6.2592)
     static let homeSpan = MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
 
+    /// The timeline's zoom for a mode: its circle (300 m bus, 800 m Luas and
+    /// train) fits below the search field.
+    static func span(for mode: TransportMode) -> MKCoordinateSpan {
+        mode == .bus ? homeSpan : MKCoordinateSpan(latitudeDelta: 0.024, longitudeDelta: 0.024)
+    }
+
     @Published private(set) var screen: Screen = .timeline
     @Published private(set) var mode: TransportMode = .bus
     @Published var cameraPosition: MapCameraPosition = .region(MKCoordinateRegion(center: HomeModel.cityCentre, span: HomeModel.homeSpan)) {
@@ -86,6 +92,9 @@ final class HomeModel: ObservableObject {
     /// Times the user has moved the map, on any screen. Compared with the
     /// count when something slow began: a move made since wins over it.
     private var mapMoves = 0
+    /// `mapMoves` when the route screen last asked for its own camera (opening
+    /// it or ⇄): a move since then wins over its framing.
+    private var focusMoves = 0
     /// Times the user has chosen the timeline's place: a pan or zoom of it,
     /// or a place result.
     private var timelineChoices = 0
@@ -364,10 +373,26 @@ final class HomeModel: ObservableObject {
 
     func selectMode(_ mode: TransportMode) {
         guard mode != self.mode else { return }
+        let old = self.mode
         self.mode = mode
         nearby.setMode(mode)
         search.setMode(mode)
         stations.load(mode)
+        zoomForCircle(of: mode, after: old)
+    }
+
+    /// A tab whose circle the map is too close to show zooms out to it; a
+    /// zoom still at the last tab's own moves to the new tab's (so bus comes
+    /// back in). A zoom the user chose that shows the circle stays. The
+    /// centre stays, so the timeline does not fetch again for the move.
+    private func zoomForCircle(of mode: TransportMode, after old: TransportMode) {
+        guard screen == .timeline || screen == .search else { return }
+        let shown = (settledSpan ?? cameraPosition.region?.span ?? Self.homeSpan).latitudeDelta
+        let wanted = Self.span(for: mode)
+        let oldSpan = Self.span(for: old).latitudeDelta
+        let isOldTabsZoom = abs(shown - oldSpan) < oldSpan * 0.1
+        guard shown < wanted.latitudeDelta * 0.9 || isOldTabsZoom else { return }
+        cameraPosition = .region(MKCoordinateRegion(center: centre, span: wanted))
     }
 
     // MARK: - Search
@@ -406,6 +431,13 @@ final class HomeModel: ObservableObject {
     func selectRouteResult(_ route: RouteSearchResult) {
         search.clear()
         openFocus(RouteFocusTarget(route: route.ref, mode: route.mode, direction: 0, headsign: route.headsign(for: 0), stop: nil), centre: centre)
+    }
+
+    /// A dot standing for several stops: zoom in until they come apart. The
+    /// user chose this place, so a late fix leaves it be.
+    func spread(_ group: MapLayout.PinGroup) {
+        userMovedMap()
+        cameraPosition = .region(MapLayout.region(spreading: group))
     }
 
     private func fly(to coordinate: CLLocationCoordinate2D) {
@@ -494,12 +526,20 @@ final class HomeModel: ObservableObject {
         focusCancellable = model.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         focus = model
         screen = .focus(target)
-        let moves = mapMoves
-        model.onStopFound = { [weak self, weak model] in
-            guard let self, let model, self.focus === model, self.mapMoves == moves, let region = model.focusRegion else { return }
+        focusMoves = mapMoves
+        model.onRegion = { [weak self, weak model] region in
+            guard let self, let model, self.focus === model, self.mapMoves == self.focusMoves else { return }
             self.cameraPosition = .region(region)
         }
         Task { await model.start() }
+    }
+
+    /// ⇄ on the route screen: the other direction, framed afresh unless the
+    /// user moves the map while it loads.
+    func flipFocus() async {
+        guard let focus else { return }
+        focusMoves = mapMoves
+        await focus.flipDirection()
     }
 
     /// Back chevron or swipe down: the stop view when focus came from it,
