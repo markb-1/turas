@@ -1,6 +1,7 @@
 # Search: routes that go there
 
-Date: 2026-12-18. Status: approved by the owner in conversation; this records it.
+Date: 2026-12-18. Status: approved by the owner in conversation; this records it. Calls marked "my call" were
+settled after a builder check and are open to the owner's correction.
 
 ## Why
 
@@ -56,20 +57,33 @@ search finds things named Dundrum but does not connect them to where the user is
 `GET /api/v1/search?q=&[mode=]&[lat=&lon=]` (lat/lon optional, the user's location or the map
 centre). The response keeps `stops` and `routes` unchanged and adds:
 
-- `routes_there`: up to 8 `{name, agency_id, agency_name?, mode, direction, headsign?,
+- `routes_there`: up to 8 `{name, agency_id, agency_name?, mode, direction, headsign?, headsigns,
   from: {id, name, lat, lon, distance_m}, to: {id, name}}`, only when lat/lon are given and the
-  query matches stop names. For each route and direction serving a stop whose name matches the
-  query (`to`; of several, the first reached), `from` is the stop nearest the user that comes
-  before `to` in that direction. A direction where no stop comes before `to` is left out.
-  Ranked by `from.distance_m`, then by how many trips the route runs (busier first); the
-  requested mode's routes first. Routes whose nearest `from` is more than 2 km away are left
-  out (they are not a way to get there from here).
-- `stops[].stop_ids` (optional): the IDs of the same-named stops of one mode within 250 m of
-  each other, merged into this one row (its `id` is the nearest member). Absent when alone.
+  query matches stop names.
+  - **Trip patterns, not the longest trip** (my call). `RouteStops` holds one trip per direction,
+    so branches, short runs and Irish Rail's `rail` lines would be missed. Build at load a
+    compact index of each route+direction's distinct stop patterns with their trip counts, and
+    work on those.
+  - **`from` first, then `to`** (my call). For each pattern calling at a matching stop, `from`
+    is the pattern's stop nearest the user that has a matching stop after it; `to` is the first
+    matching stop after `from`. Per route and direction keep the pair with the nearest `from`
+    (then the busiest pattern). Left out when `from` is over 2 km away, or when the user is
+    already within 400 m of a matching stop (they are there).
+  - `headsign` is that of the busiest pattern for the pair; `headsigns` lists every headsign of
+    the patterns that call at `from` and then `to`. Route focus opened from this result lists
+    only arrivals with one of those headsigns, so a trip that short-turns before the place is
+    not offered (my call; reuses the row destination filter).
+  - Ranked by `from.distance_m`, then by trips per day (busier first); the requested mode first.
+- `stops[].stop_ids` (optional), **only when lat/lon are given** (my call: installed versions
+  send none and keep today's list exactly). Same-named stops of one mode within 250 m are one
+  row, including those today's 30 m merge hides; `id` is the member nearest the user.
 
 `GET /api/v1/departures?stop_id=a,b,c` accepts up to 8 comma-separated IDs and answers one
-board for all of them, rows merged as a Luas stop's platforms are today; `stop` describes the
-first ID. One ID works as before.
+board for all of them (my calls): where several members serve the same route, direction and
+headsign, the row is the member with the soonest departure, and the row's `stop_id` is that
+member (route focus opens there). Unknown IDs are skipped; 404 only when none is known.
+`stop` describes the first known ID; the app sends the members nearest first. One ID works as
+before.
 
 Update `testdata/contract/search.json` and `departures.json` and their tests.
 
@@ -81,8 +95,10 @@ Update `testdata/contract/search.json` and `departures.json` and their tests.
   1. **Routes to <query>** (when there are any): badge, "towards <headsign>", "from <stop> ·
      N min walk" (walk at the app's existing speed), operator when two agencies share the name.
      Tap: route focus with that route, direction, headsign and `from` stop.
-  2. **Routes** (route-number matches, as now) when the query looks like a route name; it goes
-     first when the query equals a route's name.
+  2. **Routes**: route-name matches as now. When `routes_there` is present, routes that matched
+     only by a headsign are hidden (they are the two-ended "Glencullen ⇄ Dundrum Luas" rows); the
+     server's `routes` is unchanged, and with an older server the section shows as today (my
+     call). This section goes first when the query equals a route's name.
   3. **Stops**, merged: "Dundrum Luas · Bus · 4 stops · 6.0 km". Tap: the stop view for all
      its `stop_ids` (one `/departures` request with the list).
   4. **Places**, as now.
