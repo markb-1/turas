@@ -52,6 +52,10 @@ def stop_ids(entry):
     return [stop["id"] for stop in entry["stops"]]
 
 
+def points(entry):
+    return builder.decode_line(entry["line"])
+
+
 class BuildTests(unittest.TestCase):
     def test_formats(self):
         files = builder.build(feed_of([("39A_id", "DAILY", "t1", "Ongar ", 0, [1, 2, 3])]))
@@ -64,13 +68,13 @@ class BuildTests(unittest.TestCase):
         ]}]})
         # The middle point is on the line between the others, so it goes.
         self.assertEqual(files["route_shapes.json"], {"39A": [
-            {"direction": 0, "to": ["Stop 3", "Ongar"], "coordinates": [[53.01, -6.25], [53.03, -6.25]]}]})
+            {"direction": 0, "to": ["Stop 3", "Ongar"], "line": builder.encode_line([(53.01, -6.25), (53.03, -6.25)])}]})
 
     def test_full_route_beats_a_commoner_short_working(self):
         short = [("39A_id", "DAILY", f"s{n}", "City", 0, [1, 2]) for n in range(3)]
         files = builder.build(feed_of(short + [("39A_id", "DAILY", "full", "Ongar", 0, [1, 2, 3, 4])]))
         self.assertEqual([stop_ids(e) for e in files["route_stops.json"]["39A"]], [["S1", "S2", "S3", "S4"]])
-        self.assertEqual(files["route_shapes.json"]["39A"][0]["coordinates"][-1], [53.04, -6.25])
+        self.assertEqual(points(files["route_shapes.json"]["39A"][0])[-1], (53.04, -6.25))
         self.assertEqual(files["headsign_lookup.json"]["39A_0"], "City")
 
     def test_rare_full_run_is_added_to_a_frequent_shuttle(self):
@@ -116,7 +120,7 @@ class BuildTests(unittest.TestCase):
             + [("dublin", "DAILY", f"d{n}", "Mulhuddart", 0, [4, 5]) for n in range(2)],
             routes="cork,2,220,3\ndublin,3,220,3\n"))
         self.assertEqual([stop_ids(e) for e in files["route_stops.json"]["220"]], [["S4", "S5"], ["S1", "S2"]])
-        self.assertEqual([e["coordinates"][0][0] for e in files["route_shapes.json"]["220"]], [53.04, 53.01])
+        self.assertEqual([points(e)[0][0] for e in files["route_shapes.json"]["220"]], [53.04, 53.01])
         self.assertEqual(files["headsign_lookup.json"], {"220_0": "Mulhuddart"})
 
     def test_modes_and_missing_headsign(self):
@@ -142,11 +146,30 @@ class SimplifyTests(unittest.TestCase):
         metre = 1 / builder.METRES_PER_DEGREE
         # 50 m up to a corner and back down; the second point is 5 m off the way up.
         line = [(53.0, -6.0), (53.0 + 30 * metre, -5.99), (53.0 + 50 * metre, -5.98), (53.0, -5.97)]
-        self.assertEqual(builder.simplify(line), [line[0], line[2], line[3]])
+        self.assertEqual(builder.simplify(line, tolerance=16), [line[0], line[2], line[3]])
+
+    def test_the_drawn_line_stays_within_two_metres(self):
+        """A street corner cut by 3 m puts the line on the pavement; 1.5 m is within the road."""
+        metre = 1 / builder.METRES_PER_DEGREE
+        for off, kept in ((3, True), (1.5, False)):
+            line = [(53.0, -6.0), (53.0 + off * metre, -5.999), (53.0, -5.998)]
+            self.assertEqual(len(builder.simplify(line)) == 3, kept, off)
 
     def test_loop_survives(self):
         loop = [(53.0, -6.0), (53.01, -6.0), (53.01, -5.99), (53.0, -6.0)]
         self.assertEqual(builder.simplify(loop), loop)
+
+
+class LineEncodingTests(unittest.TestCase):
+    def test_googles_example(self):
+        line = [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)]
+        self.assertEqual(builder.encode_line(line), "_p~iF~ps|U_ulLnnqC_mqNvxq`@")
+        self.assertEqual(builder.decode_line("_p~iF~ps|U_ulLnnqC_mqNvxq`@"), line)
+
+    def test_round_trip_to_five_places(self):
+        line = [(53.344123, -6.259512), (53.0, 0.0), (-0.00001, 179.99999), (53.344128, -6.259508)]
+        self.assertEqual(builder.decode_line(builder.encode_line(line)),
+                         [(round(lat, 5), round(lon, 5)) for lat, lon in line])
 
 
 class BundledFilesTests(unittest.TestCase):
@@ -165,6 +188,11 @@ class BundledFilesTests(unittest.TestCase):
             self.assertEqual([e["direction"] for e in entries], [e["direction"] for e in shapes[name]], name)
             for entry in entries:
                 self.assertIn(f"{name}_{entry['direction']}", headsigns)
+            for entry in shapes[name]:
+                line = points(entry)
+                self.assertGreaterEqual(len(line), 2, name)
+                # Ireland and Northern Ireland.
+                self.assertTrue(all(51 < lat < 56 and -11 < lon < -5 for lat, lon in line), name)
 
 
 if __name__ == "__main__":

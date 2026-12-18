@@ -3,19 +3,65 @@ import Foundation
 
 /// A simplified polyline for one direction of a route.
 ///
-/// Decoded from the bundled `route_shapes.json`, which was pre-processed
-/// from the static GTFS `shapes.txt` using Douglas-Peucker simplification.
-/// Each shape typically has ~150-200 coordinate points.
+/// Decoded from the bundled `route_shapes.json`, built from the static GTFS
+/// `shapes.txt` by `scripts/build_bundled_data.py`: Douglas-Peucker
+/// simplified to 2 m and stored as an encoded polyline (`line`).
 struct RouteShape: Decodable, Sendable {
     let direction: Int          // 0 = outbound, 1 = inbound
     var to: [String]?           // where it ends: the last stop and, if different, the headsign
     let coordinates: [[Double]] // [[lat, lon], ...]
+
+    init(direction: Int, to: [String]? = nil, coordinates: [[Double]]) {
+        self.direction = direction
+        self.to = to
+        self.coordinates = coordinates
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case direction, to, line
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        direction = try container.decode(Int.self, forKey: .direction)
+        to = try container.decodeIfPresent([String].self, forKey: .to)
+        coordinates = Self.decodeLine(try container.decode(String.self, forKey: .line))
+    }
 
     /// Converts the raw [lat, lon] pairs to CLLocationCoordinate2D for MapKit.
     var clCoordinates: [CLLocationCoordinate2D] {
         coordinates.map {
             CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1])
         }
+    }
+
+    /// The [lat, lon] points of a line in Google's encoded polyline format
+    /// (five decimal places, each value the difference from the last, in
+    /// printable ASCII). The script's `decode_line` does the same.
+    static func decodeLine(_ text: String) -> [[Double]] {
+        var values: [Int] = []
+        var value = 0, shift = 0
+        for byte in text.utf8 {
+            let chunk = Int(byte) - 63
+            value |= (chunk & 0x1F) << shift
+            shift += 5
+            if chunk < 0x20 {
+                values.append(value & 1 == 1 ? ~(value >> 1) : value >> 1)
+                value = 0
+                shift = 0
+            }
+        }
+        var points: [[Double]] = []
+        points.reserveCapacity(values.count / 2)
+        var lat = 0, lon = 0
+        var index = 0
+        while index + 1 < values.count {
+            lat += values[index]
+            lon += values[index + 1]
+            points.append([Double(lat) / 1e5, Double(lon) / 1e5])
+            index += 2
+        }
+        return points
     }
 }
 
