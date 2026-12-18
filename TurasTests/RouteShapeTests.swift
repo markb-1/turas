@@ -56,7 +56,39 @@ final class RouteShapeTests: XCTestCase {
         XCTAssertEqual([busiest, nearer].line(direction: 0, to: nil, passing: townStop)?.to, busiest.to)
     }
 
+    // MARK: - Decoding
+
+    func testDecodesAnEncodedLine() throws {
+        let json = #"{"direction":1,"to":["UCD"],"line":"_p~iF~ps|U_ulLnnqC_mqNvxq`@"}"#
+        let shape = try JSONDecoder().decode(RouteShape.self, from: Data(json.utf8))
+        XCTAssertEqual(shape.direction, 1)
+        XCTAssertEqual(shape.to, ["UCD"])
+        XCTAssertEqual(shape.coordinates, [[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]])
+    }
+
+    func testDecodesNegativeAndZeroSteps() {
+        XCTAssertEqual(RouteShape.decodeLine("??"), [[0, 0]])
+        XCTAssertEqual(RouteShape.decodeLine(""), [])
+        XCTAssertEqual(RouteShape.decodeLine("_p~iF~ps|U_p~iF").count, 1, "a dangling latitude is dropped")
+    }
+
     // MARK: - The bundled data
+
+    /// The 39A follows the quays: eastbound on the north side past Bachelors
+    /// Walk, westbound on the south past Aston Quay (16 m simplification cut
+    /// across the river).
+    func testBundled39AKeepsToItsSideOfTheRiver() async throws {
+        let shapes = await RouteShapeService().shapes(for: "39A")
+        let bachelorsWalk = CLLocationCoordinate2D(latitude: 53.34703, longitude: -6.26167)
+        let astonQuay = CLLocationCoordinate2D(latitude: 53.34633, longitude: -6.26144)
+        let toUCD = try XCTUnwrap(shapes.line(direction: 1, to: "UCD", passing: bachelorsWalk))
+        let toOngar = try XCTUnwrap(shapes.line(direction: 0, to: "Ongar", passing: astonQuay))
+        XCTAssertLessThan(GeoUtils.distance(from: bachelorsWalk, toLine: toUCD.clCoordinates), 12)
+        XCTAssertLessThan(GeoUtils.distance(from: astonQuay, toLine: toOngar.clCoordinates), 12)
+        XCTAssertGreaterThan(GeoUtils.distance(from: astonQuay, toLine: toUCD.clCoordinates), 30, "across the river")
+        XCTAssertGreaterThan(toUCD.coordinates.count, 300, "detailed enough to follow the streets")
+    }
+
 
     func testBundledBranchesAndMainLines() async throws {
         let shapes = RouteShapeService()

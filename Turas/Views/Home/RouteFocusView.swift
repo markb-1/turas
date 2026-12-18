@@ -6,6 +6,8 @@ import SwiftUI
 struct RouteFocusView: View {
     @ObservedObject var focus: RouteFocusModel
     let onBack: () -> Void
+    /// ⇄: HomeModel flips, so it can frame the other direction.
+    let onFlip: () async -> Void
     /// "Back to timeline", or "Back to stop" when focus came from the stop view.
     var backLabel = "Back to timeline"
 
@@ -77,7 +79,7 @@ struct RouteFocusView: View {
 
     private var flipButton: some View {
         Button {
-            Task { await focus.flipDirection() }
+            Task { await onFlip() }
         } label: {
             Image(systemName: "arrow.left.arrow.right")
                 .font(.body.weight(.semibold))

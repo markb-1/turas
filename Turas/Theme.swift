@@ -43,6 +43,12 @@ enum Theme {
         }
     }
 
+    /// A route's line on the map, and its vehicles: the line colour, with
+    /// brand for buses (ink reads as a road on the map, and goes pale in dark).
+    static func mapLineColor(mode: TransportMode, route: String) -> Color {
+        mode == .bus ? brand : lineColor(mode: mode, route: route)
+    }
+
     /// Text on a badge: `card` on the ink bus badge, white on coloured lines.
     static func badgeTextColor(mode: TransportMode, route: String) -> Color {
         mode == .bus ? card : .white

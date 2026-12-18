@@ -186,6 +186,11 @@ enum AccessibilityText {
         "Stop, \(name)"
     }
 
+    /// "3 stops: College Green, Dame Street, Trinity College".
+    static func stops(names: [String]) -> String {
+        "\(names.count) stops: \(names.joined(separator: ", "))"
+    }
+
     /// "To Ongar, in 5 minutes, live, 2 minutes late".
     static func arrival(_ arrival: StopArrival, now: Date) -> String {
         var parts: [String] = []

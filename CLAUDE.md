@@ -66,12 +66,13 @@ Turas/
                             TransportMode, Nearby (NearbyResponse...), Search (SearchResponse...),
                             Stop (Station, StopInfo, StopDepartures, StopTarget),
                             RouteLabelling (shared operatorLabel/headsign(for:) for
-                            TransitRoute and RouteSearchResult)
+                            TransitRoute and RouteSearchResult), MapLayout (pin merging,
+                            names and route stop thinning by the camera's scale)
   Services/
     TurasServerService      actor; the only HTTP client (x-api-key header)
     StaticDataStore         actor; routes/stops from server -> disk cache -> bundle
     RouteStopService        actor; bundled route_stops.json
-    RouteShapeService       actor; bundled route_shapes.json
+    RouteShapeService       actor; bundled route_shapes.json, each route's lines decoded on first use
     PlaceSearchService      PlaceSearching; MapKitPlaceSearch (MKLocalSearch) limited to Ireland,
                             addresses and points of interest as two requests
     LocationService         @MainActor CLLocationManager wrapper; LocationProviding
@@ -81,11 +82,13 @@ Turas/
     StationStore            @MainActor Luas and train station lists from /stations, one fetch per mode per session
   ViewModels/               HomeModel, NearbyModel, SearchModel, StopModel, RouteFocusModel (all @MainActor)
   Views/Home/               HomeView, DepartureTimeline, SearchResultsView, StopView, RouteFocusView
-  Views/Components/         RouteBadge, TimeStack, DepartureCard, StopPin, CentreMarker, ModeTabs,
-                            SearchField, PrimingCard, StatusBanner
+  Views/Components/         RouteBadge, TimeStack, DepartureCard, StopPin (and RouteStopDot),
+                            VehicleMarker, CentreMarker, ModeTabs, SearchField, PrimingCard,
+                            StatusBanner
 TurasTests/                 XCTest unit tests; Fixtures/ holds the contract JSON;
                             Support/ has ManualClock, waitUntil and the fake sources
-TurasUITests/               XCUITest smoke test (screenshots as attachments)
+TurasUITests/               XCUITest smoke test (screenshots as attachments); MapShotsTests,
+                            live only, shoots every map view for review
 ```
 
 ### Home screen
@@ -98,8 +101,20 @@ or `.focus(RouteFocusTarget)`.
 | `.timeline` | a fixed centre marker (drawn in `Theme.ink`), a faint circle of the mode's radius (300 m bus, 800 m Luas/train), and pins from `HomeModel.mapPins`: bus stops from `/nearby`'s `stops`, Luas/train stations from `/stations` | mode tabs + rows sorted by first time | `/nearby` 30 s |
 | `.search` | unchanged | Stops / Routes / Places (8 each) | none (250 ms debounce) |
 | `.stop` | the same pins, centred on the stop with its pin highlighted (added if it is not among them); no marker or circle | stop name, "Stop 7602 · 240 m" (the "Stop <code>" part for bus only; Luas and train show just the distance), one row per route, direction and destination with its next 3 times (`StopModel`) | `/departures` 30 s |
-| `.focus` | one direction's bundled shape, its vehicles, the stop | route, destination, stop, next times, ⇄ | vehicles + arrivals 30 s |
+| `.focus` | one direction's bundled shape (line colour, brand for buses, on a casing), its stops on that line, its vehicles, the stop | route, destination, stop, next times, ⇄ | vehicles + arrivals 30 s |
 
+- Map markers are anchored at their centre, so a stop's dot is on the stop. `MapLayout`
+  works in screen points at the camera's scale (`metresPerPoint`, in 20% steps): pins
+  within 14 pt are one dot (a second dot behind it; tapping zooms in until they part,
+  `HomeModel.spread`), bus pins go beyond 6 m/pt (the open stop never does), names show
+  where they fit from 1.2 m/pt for bus stops and 8 m/pt for stations, and route stops keep
+  24 pt apart and go beyond 12 m/pt. A vehicle is a small disc in the line's colour with
+  the mode's icon and a notch pointing along its bearing; VoiceOver says route and heading.
+- The map is half the screen without the keyboard. The keyboard covers the foot of the map
+  instead of resizing it (a map resizing as a search result opened route focus lost its
+  camera move and stop pins).
+- The Luas and Train tabs zoom out to fit their 800 m circle, and Bus back in, unless the
+  user's own zoom already shows the circle (`HomeModel.span(for:)`).
 - The timeline follows the map: `HomeView` reports `onMapCameraChange(.onEnd)`, and
   `NearbyModel` fetches 0.6 s later if the centre moved more than 50 m. The marker lifts
   while the map moves (`.continuous`) and drops when it settles. Opening the stop view or
@@ -153,8 +168,16 @@ or `.focus(RouteFocusTarget)`.
   row's own trips (`RouteFocusTarget.rowTrips`), which an older server's mixed rows can send
   elsewhere. It lists everything after ⇄, from search, or when none matches
   (`RouteFocusModel.upcoming`).
-- Route focus moves the camera once, as soon as its stops are loaded (or a retry finds them),
-  unless the user has moved the map since opening it.
+- Route focus frames the stop, the line from 1.2 km before it to 400 m after, and the next
+  vehicle coming within 5 km along the line (`RouteFocusModel.focusRegion`), raised clear
+  of the search field. It does so as soon as its stops are loaded (or a retry finds them),
+  again once if the first vehicles put the next one outside that, and after ⇄
+  (`HomeModel.flipFocus`); never after the user has moved the map since opening it or
+  since the last ⇄.
+- Its map shows the vehicles by the arrivals' rule (`RouteFocusModel.mapVehicles`): from a
+  row, those going to the row's destination (spelt either way, `DestinationMatch`), saying
+  none, or on a listed trip; all of them when the times are not narrowed. The route's stops
+  are those within 60 m of the drawn line (`lineStops`), so another branch's are left off.
 - A route called "rail" (InterCity and others) shows and speaks as "Train" (`RouteName`). A
   cancelled first time has "Cancelled" beside it. A missing headsign reads "Destination
   unknown" in rows (the server already fills in the trip's last stop) and the route's last
@@ -206,9 +229,13 @@ python3 -m unittest discover -s scripts -p 'test_*.py'   # the script's tests; C
   server's agency ID.
 - `headsign_lookup.json`: `"<name>_<direction>"` -> the commonest destination.
 - `route_stops.json`: short name -> `[{direction, stops: [{id, name, lat, lon, seq, t}]}]`.
-- `route_shapes.json`: short name -> `[{direction, to, coordinates: [[lat, lon]]}]`,
-  Douglas-Peucker simplified to 16 m; `to` is the last stop's name and, if different, the
-  headsign. The server does not serve shapes; these stay bundled.
+- `route_shapes.json`: short name -> `[{direction, to, line}]`, `line` the shape as a Google
+  encoded polyline (five decimal places), Douglas-Peucker simplified to 2 m
+  (`TOLERANCE_METRES`) so it keeps to the road at street zoom; `to` is the last stop's name
+  and, if different, the headsign. 1.32 MB for 352,637 points (16 m as JSON pairs was
+  2.28 MB for 112,511, and cut corners through buildings and across the Liffey; 2 m as
+  pairs would be 7.0 MB). `RouteShape.decodeLine` and the script's `decode_line` read it.
+  The server does not serve shapes; these stay bundled.
 
 A name and direction can have several lines, the same ones in both files: two agencies' (15
 shared names), Irish Rail's `rail` (14 lines), the branches of one route (Red to Tallaght and

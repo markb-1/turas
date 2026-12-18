@@ -75,9 +75,10 @@ final class RouteFocusModelTests: XCTestCase {
     private let shape0 = RouteShape(direction: 0, coordinates: [[53.3441, -6.2595], [53.3439, -6.2660], [53.3434, -6.2710], [53.3990, -6.4350]])
     private let shape1 = RouteShape(direction: 1, coordinates: [[53.3436, -6.2712], [53.3443, -6.2593]])
 
-    private func vehicle(_ id: String, route: String, agency: String? = "1", direction: Int, mode: TransportMode = .bus) -> Vehicle {
-        Vehicle(id: id, tripId: "t-\(id)", routeId: route, agencyId: agency, headsign: nil, direction: direction,
-                latitude: 53.34, longitude: -6.26, bearing: nil, timestamp: clock.now, mode: mode)
+    private func vehicle(_ id: String, route: String, agency: String? = "1", direction: Int, mode: TransportMode = .bus,
+                         headsign: String? = nil, trip: String? = nil, at point: (Double, Double) = (53.34, -6.26)) -> Vehicle {
+        Vehicle(id: id, tripId: trip ?? "t-\(id)", routeId: route, agencyId: agency, headsign: headsign, direction: direction,
+                latitude: point.0, longitude: point.1, bearing: nil, timestamp: clock.now, mode: mode)
     }
 
     private func arrival(_ id: String, minutes: Int) -> StopArrival {
@@ -470,6 +471,88 @@ final class RouteFocusModelTests: XCTestCase {
         nameless.stop()
     }
 
+    // MARK: - The map
+
+    func testARowsMapShowsItsDestinationsVehiclesOnly() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([train("m1", "Malahide", minutes: 4), train("h9", "Howth", minutes: 9)])
+        await source.setVehicles([
+            vehicle("howth", route: "39A", direction: 0, headsign: "Howth"),
+            vehicle("malahide", route: "39A", direction: 0, headsign: "Malahide"),
+            vehicle("unsaid", route: "39A", direction: 0),
+            vehicle("rowTrip", route: "39A", direction: 0, headsign: "Howth", trip: "h9"),
+            vehicle("spelt", route: "39A", direction: 0, headsign: "Malahide (Dart)"),
+        ])
+        var target = target(stop: FocusStop(outbound[1]), headsign: "Malahide")
+        target.rowTrips = ["m1", "h9"]
+        let model = makeModel(target: target, source: source, staticSource: await staticSource(), shapes: [:])
+        await model.start()
+        XCTAssertEqual(model.mapVehicles(now: clock.now).map(\.id), ["malahide", "unsaid", "rowTrip", "spelt"],
+                       "no Howth train on a Malahide map, unless it is one of the row's times")
+        model.stop()
+    }
+
+    func testEveryVehicleShowsFromSearchAfterAFlipOrWhenNothingGoesThere() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([train("h1", "Howth", minutes: 4)])
+        await source.setVehicles([vehicle("howth", route: "39A", direction: 0, headsign: "Howth"),
+                                  vehicle("howth1", route: "39A", direction: 1, headsign: "Howth")])
+        let none = makeModel(target: target(stop: FocusStop(outbound[1]), headsign: "Malahide"), source: source,
+                             staticSource: await staticSource(), shapes: [:])
+        await none.start()
+        XCTAssertEqual(none.mapVehicles(now: clock.now).map(\.id), ["howth"], "the times fell back to every destination, so do the vehicles")
+        none.stop()
+        let searched = makeModel(target: target(stop: nil, headsign: "Malahide"), source: source, staticSource: await staticSource(), shapes: [:])
+        await searched.start()
+        XCTAssertEqual(searched.mapVehicles(now: clock.now).map(\.id), ["howth"])
+        await searched.flipDirection()
+        XCTAssertEqual(searched.mapVehicles(now: clock.now).map(\.id), ["howth1"])
+        searched.stop()
+    }
+
+    func testLineStopsAreTheRoutesStopsOnTheDrawnLine() async {
+        let source = FakeStaticSource(clock: clock)
+        let otherBranch = stop("X", "Rathfarnham", lat: 53.2960, lon: -6.2840, seq: 5)
+        await source.setStops(outbound + [otherBranch], route: "39A", direction: 0)
+        let model = makeModel(target: target(stop: FocusStop(outbound[1])), staticSource: source, shapes: ["39A": [shape0]])
+        await model.start()
+        XCTAssertEqual(model.lineStops.map(\.id), ["A", "B", "C", "FAR"], "another branch's stop is not on this line")
+        model.stop()
+        let lineless = makeModel(target: target(stop: FocusStop(outbound[1])), staticSource: source, shapes: [:])
+        await lineless.start()
+        XCTAssertEqual(lineless.lineStops.count, 5, "with no line to check, every stop")
+        lineless.stop()
+    }
+
+    func testFocusRegionFramesTheStopTheLineLeadingToItAndTheNextVehicle() throws {
+        // A line running east along latitude 53.35, about 670 m per 0.01 degrees.
+        let line = RouteShape(direction: 0, coordinates: stride(from: -6.40, through: -6.10, by: 0.005).map { [53.35, $0] })
+        let stop = self.stop("S", "Stop", lat: 53.3502, lon: -6.25, seq: 1)
+        let alone = RouteFocusModel.focusRegion(stop: stop, shape: line, vehicles: [])
+        let west = alone.center.longitude - alone.span.longitudeDelta / 2, east = alone.center.longitude + alone.span.longitudeDelta / 2
+        XCTAssertLessThan(west, -6.25 - 0.015, "about 1.2 km of the line leading to the stop")
+        XCTAssertGreaterThan(west, -6.25 - 0.04)
+        XCTAssertGreaterThan(east, -6.25 + 0.004, "a little beyond it")
+        XCTAssertLessThan(east, -6.25 + 0.015)
+        XCTAssertGreaterThan(alone.center.latitude, 53.35, "raised to clear the search field")
+        XCTAssertLessThan(alone.center.latitude - alone.span.latitudeDelta / 2, 53.3502)
+
+        let next = vehicle("next", route: "39A", direction: 0, at: (53.3501, -6.31)) // 4 km out
+        let later = vehicle("later", route: "39A", direction: 0, at: (53.3499, -6.36))
+        let passed = vehicle("passed", route: "39A", direction: 0, at: (53.35, -6.20))
+        let framed = RouteFocusModel.focusRegion(stop: stop, shape: line, vehicles: [later, passed, next])
+        XCTAssertLessThan(framed.center.longitude - framed.span.longitudeDelta / 2, -6.31, "the next one coming takes the camera out to it")
+        XCTAssertGreaterThan(framed.center.longitude - framed.span.longitudeDelta / 2, -6.36, "not the one after")
+        XCTAssertLessThan(framed.center.longitude + framed.span.longitudeDelta / 2, -6.20, "nor one that has passed")
+
+        let far = vehicle("far", route: "39A", direction: 0, at: (53.35, -6.39)) // 9 km out
+        XCTAssertEqual(RouteFocusModel.focusRegion(stop: stop, shape: line, vehicles: [far]).span.longitudeDelta, alone.span.longitudeDelta,
+                       accuracy: 1e-9, "too far to be worth zooming out for")
+        let offLine = vehicle("off", route: "39A", direction: 0, at: (53.36, -6.30)) // 1 km north of the line
+        XCTAssertEqual(RouteFocusModel.focusRegion(stop: stop, shape: line, vehicles: [offLine]).span.longitudeDelta, alone.span.longitudeDelta,
+                       accuracy: 1e-9, "on another road")
+    }
+
     func testStopLineWalksOnlyWalkableDistances() async {
         func line(user: CLLocationCoordinate2D?) async -> String {
             let model = makeModel(target: target(stop: FocusStop(outbound[1])), staticSource: await staticSource(), shapes: [:], userLocation: user)
@@ -675,13 +758,9 @@ final class RouteFocusModelTests: XCTestCase {
         }
     }
 
-    func testFocusRegionFitsTheNearbyPartOfTheLine() {
-        let region = RouteFocusModel.focusRegion(stop: outbound[1], shape: shape0)
-        // Within 800 m of Dame Street: A, B and C but not Ongar.
-        XCTAssertLessThan(region.span.latitudeDelta, 0.02)
-        XCTAssertEqual(region.span.longitudeDelta, 0.0115 * 1.3, accuracy: 1e-9, "bounding box plus padding")
-        XCTAssertEqual(region.center.longitude, (-6.2595 - 6.2710) / 2, accuracy: 1e-6)
-        let alone = RouteFocusModel.focusRegion(stop: outbound[1], shape: nil)
+    func testFocusRegionWithoutALineIsTheStop() {
+        let alone = RouteFocusModel.focusRegion(stop: outbound[1], shape: nil, vehicles: [])
+        XCTAssertEqual(alone.center.latitude, outbound[1].lat, accuracy: 1e-9)
         XCTAssertEqual(alone.span.latitudeDelta, 0.008, accuracy: 1e-9)
     }
 }

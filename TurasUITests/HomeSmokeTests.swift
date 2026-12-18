@@ -91,7 +91,10 @@ final class HomeSmokeTests: XCTestCase {
         if !live {
             let pin = element("map.pin.\(stubId)")
             XCTAssertTrue(pin.waitForExistence(timeout: timeout), "the pin for \(stubId) appears", file: file, line: line)
-            XCTAssertTrue(pin.isHittable, "the pin for \(stubId) is tappable", file: file, line: line)
+            // The Luas and Train tabs zoom the map out: wait for it to settle.
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: pin)
+            XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: timeout), .completed,
+                           "the pin for \(stubId) is tappable", file: file, line: line)
             return pin
         }
         let pins = matching(prefix: "map.pin.")

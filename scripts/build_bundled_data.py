@@ -14,8 +14,11 @@ Files (read by RouteShapeService, RouteStopService and StaticDataStore):
                         TransportMode.from(rawRouteId:) knows their mode by.
   headsign_lookup.json  {"<name>_<direction>": destination}
   route_stops.json      {name: [{direction, stops: [{id, name, lat, lon, seq, t}]}]}
-  route_shapes.json     {name: [{direction, to: [destination, ...], coordinates: [[lat, lon], ...]}]}
+  route_shapes.json     {name: [{direction, to: [destination, ...], line: "<encoded polyline>"}]}
                         `to` is the last stop's name and, when it differs, the headsign.
+                        `line` is the shape in Google's encoded polyline format (five decimal
+                        places), simplified to TOLERANCE_METRES: about 6 bytes a point where
+                        a JSON pair takes 20.
 
 A name and direction can have several lines, in the same order in both files. The name can
 be several GTFS routes: two agencies' (Dublin and Cork 220) or Irish Rail's catch-all
@@ -46,8 +49,9 @@ from collections import Counter, defaultdict
 COMMON_SHARE = 0.25
 NEW_SHARE = 0.05
 WEEKS = 4
-# Douglas-Peucker tolerance: the drawn line stays this close to the real one.
-TOLERANCE_METRES = 16.0
+# Douglas-Peucker tolerance: the drawn line stays this close to the real one, so it keeps
+# to the road at street zoom (16 m cut corners through buildings).
+TOLERANCE_METRES = 2.0
 METRES_PER_DEGREE = 111_320.0
 
 RESOURCES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Turas", "Resources")
@@ -176,6 +180,40 @@ def simplify(points, tolerance=TOLERANCE_METRES):
     return [points[i] for i in sorted(keep)]
 
 
+def encode_line(points):
+    """Google's encoded polyline format: each coordinate to five places, as the
+    difference from the last, in printable characters."""
+    out, last = [], (0, 0)
+    for lat, lon in points:
+        here = (round(lat * 1e5), round(lon * 1e5))
+        for value in (here[0] - last[0], here[1] - last[1]):
+            value = ~(value << 1) if value < 0 else value << 1
+            while value >= 0x20:
+                out.append(chr((0x20 | (value & 0x1F)) + 63))
+                value >>= 5
+            out.append(chr(value + 63))
+        last = here
+    return "".join(out)
+
+
+def decode_line(text):
+    """The (lat, lon) points of an encoded polyline (RouteShape decodes it the same way)."""
+    values, value, shift = [], 0, 0
+    for char in text:
+        chunk = ord(char) - 63
+        value |= (chunk & 0x1F) << shift
+        shift += 5
+        if chunk < 0x20:
+            values.append(~(value >> 1) if value & 1 else value >> 1)
+            value, shift = 0, 0
+    lat = lon = 0
+    points = []
+    for i in range(0, len(values) - 1, 2):
+        lat, lon = lat + values[i], lon + values[i + 1]
+        points.append((round(lat / 1e5, 5), round(lon / 1e5, 5)))
+    return points
+
+
 def segment_distance(point, start, end):
     dx, dy = end[0] - start[0], end[1] - start[1]
     length = dx * dx + dy * dy
@@ -292,7 +330,7 @@ def build(feed, log=lambda message: None):
             route_shapes[name].append({
                 "direction": direction,
                 "to": to,
-                "coordinates": [[round(lat, 5), round(lon, 5)] for lat, lon in simplify(line_points)],
+                "line": encode_line(simplify(line_points)),
             })
 
     for key, counts in headsigns.items():
