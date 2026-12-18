@@ -13,6 +13,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its run still going: only the latest
+# result matters, and each failed run emails the owner. Runs on main are
+# grouped by commit, so none is ever cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: macos-latest
