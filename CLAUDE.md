@@ -271,7 +271,8 @@ start ≥ now − 30 s; that walk comes from the user's location within 2 km, el
 one), each later leg takes its first ride leaving at or after the arrival plus the walk.
 Cancelled rides never pair. A change's spare time (slack) is judged against `need`: from
 the arriving ride's source and how far off its arrival is, live under 3 min 2 min, 3-7 3,
-7-12 4, beyond 6; realtime +1; timetable or untracked 6. Under it the change is tight,
+7-12 4, beyond 6; realtime +1; timetable or untracked 6; after a tram (trams keep time)
+3 for a forecast one, 4 for a timetable one past the forecast. Under it the change is tight,
 and stays tight until slack clears need by 30 s (the tight set goes back in each run). A
 change names the ride it just misses (leaving in the 3 min before ready) and its
 fallback (the next ride); a tight connection carries the arrival via that fallback. A

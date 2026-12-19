@@ -20,19 +20,23 @@ enum ConnectionPlanner {
         let rides: [Ride]
         let served: Bool
         let nextDeparture: Date?
+        /// The leg's mode: a tram's change is judged by its own rule.
+        let mode: TransportMode
         /// When the answer arrived: a connection from data over
         /// `staleAfter` old loses its verdicts.
         let fetchedAt: Date
 
-        init(rides: [Ride], served: Bool = true, nextDeparture: Date? = nil, fetchedAt: Date) {
+        init(rides: [Ride], served: Bool = true, nextDeparture: Date? = nil, mode: TransportMode = .bus, fetchedAt: Date) {
             self.rides = rides
             self.served = served
             self.nextDeparture = nextDeparture
+            self.mode = mode
             self.fetchedAt = fetchedAt
         }
 
         init(_ response: RidesResponse, fetchedAt: Date) {
-            self.init(rides: response.rides, served: response.served, nextDeparture: response.nextDeparture, fetchedAt: fetchedAt)
+            self.init(rides: response.rides, served: response.served, nextDeparture: response.nextDeparture,
+                      mode: response.mode, fetchedAt: fetchedAt)
         }
     }
 
@@ -199,9 +203,17 @@ enum ConnectionPlanner {
         return TimeInterval(minutes * 60)
     }
 
-    /// The need of a change after `ride`, judged at `now`.
-    static func need(after ride: Ride, now: Date) -> TimeInterval {
-        need(source: ride.arrive.source, untracked: ride.untracked, arrivingIn: ride.arrive.at.timeIntervalSince(now))
+    /// The need of a change after a tram, however far off: trams keep time
+    /// well. 3 min for a forecast tram (a live departure plus the timetabled
+    /// run time), 4 for one from the timetable past the forecast.
+    static func tramNeed(_ ride: Ride) -> TimeInterval {
+        ride.depart.source == .live && ride.arrive.basis == .runTime ? 3 * 60 : 4 * 60
+    }
+
+    /// The need of a change after `ride` on a leg of `mode`, judged at `now`.
+    static func need(after ride: Ride, mode: TransportMode, now: Date) -> TimeInterval {
+        if mode == .luas { return tramNeed(ride) }
+        return need(source: ride.arrive.source, untracked: ride.untracked, arrivingIn: ride.arrive.at.timeIntervalSince(now))
     }
 
     /// Seconds to walk to leg 1's stop: from the user's location when known
@@ -259,7 +271,7 @@ enum ConnectionPlanner {
                 if brokeAt == nil { brokeAt = leg }
             case .rides(let rides):
                 let changes = (0..<(rides.count - 1)).map { leg in
-                    judge(rides[leg], then: rides[leg + 1], leg: leg, legs: legs, way: way, now: now, wasTight: wasTight, judged: judged)
+                    judge(rides[leg], then: rides[leg + 1], leg: leg, mode: loaded[leg].mode, legs: legs, way: way, now: now, wasTight: wasTight, judged: judged)
                 }
                 for (leg, change) in changes.enumerated() where change.tight {
                     tight.insert(ChangeKey(wayId: way.id, leg: leg, arriving: rides[leg].tripId, departing: rides[leg + 1].tripId))
@@ -324,11 +336,11 @@ enum ConnectionPlanner {
         let tight: Bool
     }
 
-    private static func judge(_ ride: Ride, then next: Ride, leg: Int, legs: [[Ride]], way: Way, now: Date,
+    private static func judge(_ ride: Ride, then next: Ride, leg: Int, mode: TransportMode, legs: [[Ride]], way: Way, now: Date,
                               wasTight: Set<ChangeKey>, judged: Bool) -> Judged {
         let ready = ride.arrive.at.addingTimeInterval(way.walk(after: leg))
         let slack = max(0, next.depart.at.timeIntervalSince(ready))
-        let need = Self.need(after: ride, now: now)
+        let need = Self.need(after: ride, mode: mode, now: now)
         let key = ChangeKey(wayId: way.id, leg: leg, arriving: ride.tripId, departing: next.tripId)
         let tight = slack < need || (wasTight.contains(key) && slack < need + hysteresis)
         let candidates = legs[leg + 1]

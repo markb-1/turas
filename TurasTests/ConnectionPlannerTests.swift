@@ -30,8 +30,8 @@ final class ConnectionPlannerTests: XCTestCase {
              source: forecast ? .live : .timetable, arriveSource: .timetable, basis: forecast ? .runTime : .trip)
     }
 
-    private func leg(_ rides: [Ride], fetched: Date? = nil) -> Planner.Leg {
-        Planner.Leg(rides: rides, fetchedAt: fetched ?? at(43))
+    private func leg(_ rides: [Ride], mode: TransportMode = .bus, fetched: Date? = nil) -> Planner.Leg {
+        Planner.Leg(rides: rides, mode: mode, fetchedAt: fetched ?? at(43))
     }
 
     /// Green Line trams at Dundrum: 21:54, 22:02, 22:09, 22:16.
@@ -44,7 +44,7 @@ final class ConnectionPlannerTests: XCTestCase {
     private var fourteen: Ride { ride("6088_3824", at(49, 9), at(54, 24)) }
 
     private func wayA(_ first: [Ride]? = nil, trams: [Ride]? = nil, walkToStart: TimeInterval? = 0, fetched: Date? = nil) -> Planner.Way {
-        Planner.Way(id: "A", legs: [leg(first ?? [fourteen], fetched: fetched), leg(trams ?? dundrumTrams, fetched: fetched)],
+        Planner.Way(id: "A", legs: [leg(first ?? [fourteen], fetched: fetched), leg(trams ?? dundrumTrams, mode: .luas, fetched: fetched)],
                     walks: [120], walkToStart: walkToStart)
     }
 
@@ -65,6 +65,29 @@ final class ConnectionPlannerTests: XCTestCase {
         XCTAssertEqual(Planner.need(source: .timetable, untracked: false, arrivingIn: 600), 6 * 60)
         XCTAssertEqual(Planner.need(source: .timetable, untracked: false, arrivingIn: 1500), 6 * 60)
         XCTAssertEqual(Planner.need(source: .live, untracked: true, arrivingIn: 60), 6 * 60, "untracked counts as timetable")
+    }
+
+    func testTramsKeepTimeSoAChangeAfterOneNeedsLess() {
+        let forecast = tram("G", at(62))
+        let timetable = tram("G", at(62), forecast: false)
+        for now in [at(60), at(43), at(0)] {
+            XCTAssertEqual(Planner.need(after: forecast, mode: .luas, now: now), 3 * 60, "forecast departure, run time arrival")
+            XCTAssertEqual(Planner.need(after: timetable, mode: .luas, now: now), 4 * 60, "a timetable tram past the forecast")
+        }
+        XCTAssertEqual(Planner.need(after: forecast, mode: .bus, now: at(0)), 6 * 60, "not a tram: the timetable rule")
+        XCTAssertEqual(Planner.Leg(RidesResponse(from: RideStop(id: "a", name: "a"), to: RideStop(id: "b", name: "b"),
+                                                 mode: .luas, rides: []), fetchedAt: at(0)).mode, .luas)
+    }
+
+    func testAChangeAfterATimetableTramNeedsFourMinutes() throws {
+        // 14 → Green 22:02 (past the forecast: timetable, 22:17) → 1 min walk → the 15 at 22:22.
+        let trams = [tram("G1", at(54), forecast: false), tram("G2", at(62), forecast: false)]
+        let buses = [ride("15a", at(82), at(97)), ride("15b", at(90), at(105))]
+        let way = Planner.Way(id: "C", legs: [leg([fourteen]), leg(trams, mode: .luas), leg(buses)], walks: [120, 60], walkToStart: 0)
+        let change = try XCTUnwrap(Planner.plan(way, now: at(43, 9)).0.connections.first?.changes.last)
+        XCTAssertEqual(change.need, 4 * 60)
+        XCTAssertEqual(change.slack, 4 * 60)
+        XCTAssertEqual(change.verdict, .enough)
     }
 
     // MARK: - Pairing
@@ -331,14 +354,14 @@ final class ConnectionPlannerTests: XCTestCase {
         // 14 to Dundrum, Green to St. Stephen's Green (22:17 by run time,
         // timetable source: 6 min need), 1 min walk, then the 15 there.
         let buses = [ride("15a", at(76), at(91)), ride("15b", at(86), at(101)), ride("15c", at(100), at(115))]
-        let way = Planner.Way(id: "C", legs: [leg([fourteen]), leg(dundrumTrams), leg(buses)], walks: [120, 60], walkToStart: 0)
+        let way = Planner.Way(id: "C", legs: [leg([fourteen]), leg(dundrumTrams, mode: .luas), leg(buses)], walks: [120, 60], walkToStart: 0)
         let connection = try XCTUnwrap(Planner.plan(way, now: at(43, 9)).0.connections.first)
 
         XCTAssertEqual(connection.rides.map(\.tripId), ["6088_3824", "G2", "15b"])
         XCTAssertEqual(connection.changes.count, 2)
         XCTAssertEqual(connection.changes[1].ready, at(78))
         XCTAssertEqual(connection.changes[1].slack, 8 * 60)
-        XCTAssertEqual(connection.changes[1].need, 6 * 60, "a tram's arrival is a timetabled run time")
+        XCTAssertEqual(connection.changes[1].need, 3 * 60, "a forecast tram, 34 min off")
         XCTAssertEqual(connection.changes[1].verdict, .enough)
         XCTAssertEqual(connection.changes[1].missed?.tripId, "15a")
         XCTAssertEqual(connection.changes[1].fallback?.tripId, "15c")
@@ -350,7 +373,7 @@ final class ConnectionPlannerTests: XCTestCase {
         // makes the 15 at 22:20, but its fallback, the 22:09, arrives 22:24
         // and makes only the 22:40.
         let buses = [ride("15b", at(80), at(95)), ride("15c", at(100), at(115))]
-        let way = Planner.Way(id: "C", legs: [leg([fourteen]), leg(dundrumTrams), leg(buses)], walks: [120, 60], walkToStart: 0)
+        let way = Planner.Way(id: "C", legs: [leg([fourteen]), leg(dundrumTrams, mode: .luas), leg(buses)], walks: [120, 60], walkToStart: 0)
         let connection = try XCTUnwrap(Planner.plan(way, now: at(41)).0.connections.first)
         XCTAssertEqual(connection.rides.map(\.tripId), ["6088_3824", "G2", "15b"])
         XCTAssertEqual(connection.changes[0].verdict, .tight)
