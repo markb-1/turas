@@ -79,21 +79,28 @@ struct StopDepartures: Decodable, Equatable, Sendable {
 /// What the stop view was opened for: a pin on the map or a stop search
 /// result. A stop view has one mode (the rows carry none, and a stop
 /// serves one mode in TFI's feed): it colours the badges and picks the
-/// route focus endpoint.
+/// route focus endpoint. A search result can stand for several same-named
+/// stops (`memberIds`); the view shows them as one board, placed at `id`.
 struct StopTarget: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     let lat: Double
     let lon: Double
     let mode: TransportMode
+    /// Every stop the view shows, `id` first; just `id` for one stop.
+    let memberIds: [String]
 
-    init(id: String, name: String, lat: Double, lon: Double, mode: TransportMode) {
+    init(id: String, name: String, lat: Double, lon: Double, mode: TransportMode, memberIds: [String] = []) {
         self.id = id
         self.name = name
         self.lat = lat
         self.lon = lon
         self.mode = mode
+        self.memberIds = [id] + memberIds.filter { $0 != id }
     }
+
+    /// More than one stop.
+    var isMerged: Bool { memberIds.count > 1 }
 
     /// A bus pin, from `/nearby`'s stops.
     init(_ stop: DepartureStop, mode: TransportMode) {
@@ -109,7 +116,7 @@ struct StopTarget: Identifiable, Hashable, Sendable {
     /// else the stop's own first mode, else the current mode.
     init(_ result: StopSearchResult, preferring mode: TransportMode) {
         let stopMode = result.modes.contains(mode) ? mode : (result.modes.first ?? mode)
-        self.init(id: result.id, name: result.name, lat: result.lat, lon: result.lon, mode: stopMode)
+        self.init(id: result.id, name: result.name, lat: result.lat, lon: result.lon, mode: stopMode, memberIds: result.stopIds)
     }
 
     var coordinate: CLLocationCoordinate2D {

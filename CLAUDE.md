@@ -99,8 +99,8 @@ or `.focus(RouteFocusTarget)`.
 | State | Map shows | Bottom half | Polling |
 |---|---|---|---|
 | `.timeline` | a fixed centre marker (drawn in `Theme.ink`), a faint circle of the mode's radius (300 m bus, 800 m Luas/train), and pins from `HomeModel.mapPins`: bus stops from `/nearby`'s `stops`, Luas/train stations from `/stations` | mode tabs + rows sorted by first time | `/nearby` 30 s |
-| `.search` | unchanged | Stops / Routes / Places (8 each) | none (250 ms debounce) |
-| `.stop` | the same pins, centred on the stop with its pin highlighted (added if it is not among them); no marker or circle | stop name, "Stop 7602 · 240 m" (the "Stop <code>" part for bus only; Luas and train show just the distance), one row per route, direction and destination with its next 3 times (`StopModel`) | `/departures` 30 s |
+| `.search` | unchanged | Routes to <query> / Routes / Stops / Places (8 each) | none (250 ms debounce) |
+| `.stop` | the same pins, centred on the stop with its pin highlighted (added if it is not among them); no marker or circle | stop name, "Stop 7602 · 240 m" (the "Stop <code>" part for bus only; Luas and train show just the distance; several bus stops say "4 stops" instead), one row per route, direction and destination with its next 3 times (`StopModel`) | `/departures` 30 s |
 | `.focus` | one direction's bundled shape (line colour, brand for buses, on a casing), its stops on that line, its vehicles, the stop | route, destination, stop, next times, ⇄ | vehicles + arrivals 30 s |
 
 - Map markers are anchored at their centre, so a stop's dot is on the stop. `MapLayout`
@@ -138,8 +138,25 @@ or `.focus(RouteFocusTarget)`.
 - Each render drops times more than 30 s past (`Upcoming`) in the timeline, stop view and
   route focus, hides rows with none left and re-sorts by the new first time, so kept rows
   never turn into a column of "Due".
-- Search stop rows show their modes and distance from the map centre ("Bus · 1.2 km"),
-  which tells same-name stops apart.
+- Search sends the timeline's place (`SearchModel.near`, set when the map settles on the
+  timeline or search, and on return to the timeline; never the stop view's or route's camera).
+  With it the server adds `routes_there` and merges same-named stops (`stop_ids`); both
+  decode as optional, so an older server shows search as before.
+- Search groups, in `SearchModel.Results.order`: "Routes to <query>" (badge, "towards
+  <headsign>", "from <stop> · 4 min walk", operator only when two agencies share the name),
+  Routes, Stops, Places. A query that folds (`SearchText.fold`, the server's normalisation)
+  to a route's name puts Routes first. When routes there are listed, routes that matched
+  only by a headsign (the two-ended "Glencullen ⇄ Dundrum Luas" rows) are hidden; an empty
+  or absent `routes_there` hides nothing. The list hides the keyboard when scrolled.
+- A route there opens route focus at its `from` stop in its direction, with
+  `RouteFocusTarget.destinations` = its `headsigns`: the times and vehicles are narrowed to
+  those (the row rule, with any of several destinations), so a short run is not offered.
+- Search stop rows show their modes, "4 stops" for a row of several bus stops (a Luas or
+  rail station's platforms are not counted), and distance from the map centre ("Bus · 1.2
+  km"), which tells same-name stops apart. A merged row opens one stop view for all its
+  stops (`StopTarget.memberIds`, one `/departures` request); a row opens route focus at the
+  member it leaves from (`StopModel.focusStop(for:)`), placed at the first member's spot until
+  the route's stop list has it.
 - A first time is brand with a dot when `live` (a tracked vehicle), ink when `realtime`
   (a trip-update prediction, no vehicle) and muted when `timetable`; VoiceOver says
   "Live", "Estimated" or "Scheduled" (`Theme.timeColor`, `TimeStack`).
@@ -265,9 +282,9 @@ sends `x-api-key`. Dates are RFC 3339; the decoder accepts whole or fractional s
 | `fetchArrivals(stopId:route:direction:)` | `GET /api/v1/arrivals?stop_id=&route=&direction=[&agency=]` -> `[StopArrival]`; each may carry `source` (live\|realtime\|timetable) |
 | `fetchLuasArrivals(stopId:direction:routeName:)` | `GET /api/v1/luas/arrivals?stop_id=&direction=&route=` |
 | `fetchNearby(lat:lon:mode:)` | `GET /api/v1/nearby?lat=&lon=&mode=` -> `{stops: [{id, name, lat, lon, distance_m}], departures: [{route, agency_id, direction, headsign?, stop_id, distance_m, times: [{trip_id, at, delay, source: live\|realtime\|timetable, cancelled}]}]}`; `stops` is every stop of the mode within the radius (300 m bus, 800 m Luas/train), nearest first, at most 30 |
-| `fetchDepartures(stopId:)` | `GET /api/v1/departures?stop_id=` -> `{stop: {id, name, code?, lat, lon, modes}, departures: [...]}` (rows as `/nearby`, `distance_m` 0, `stop_id` the requested stop; Luas: both platforms); 404 `unknown stop`; 502 for a Luas stop when every forecast call failed or it has no forecast code |
+| `fetchDepartures(stopIds:)` | `GET /api/v1/departures?stop_id=a[,b,...]` (up to 8) -> `{stop: {id, name, code?, lat, lon, modes}, departures: [...]}` (rows as `/nearby`, `distance_m` 0, `stop_id` the member the row leaves from, the soonest where several serve a route, direction and headsign; `stop` the first known ID; unknown IDs skipped; Luas: both platforms, a member whose forecasts fail left out); 404 `unknown stop` when none is known; 502 for a Luas stop when every forecast call failed or it has no forecast code |
 | `fetchStations(mode:)` | `GET /api/v1/stations?mode=luas\|train` -> `[{id, name, lat, lon}]` (one per Luas stop, platforms merged into the lower stop ID); 400 for bus |
-| `search(query:mode:)` | `GET /api/v1/search?q=[&mode=]` -> `{stops: [{id, name, lat, lon, modes}], routes: [{name, agency_id, agency_name?, mode, headsign_outbound?, headsign_inbound?}]}` |
+| `search(query:mode:near:)` | `GET /api/v1/search?q=[&mode=][&lat=&lon=]` -> `{stops: [{id, name, lat, lon, modes, stop_ids?}], routes: [{name, agency_id, agency_name?, mode, headsign_outbound?, headsign_inbound?}], routes_there?: [{name, agency_id, agency_name?, mode, direction, headsign?, headsigns, from: {id, name, lat, lon, distance_m}, to: {id, name}}]}`; with lat/lon, same-named stops of a mode within 250 m are one result (`id` the nearest, `stop_ids` nearest first) and `routes_there` (omitted when empty) lists the routes from a stop within 2 km to a stop matching the query |
 
 Errors are `{"error": "..."}`. 401/403 means a bad key, 429 the per-client rate limit
 (10 req/s, burst 20), 503 that the server is still loading its schedule after a restart,

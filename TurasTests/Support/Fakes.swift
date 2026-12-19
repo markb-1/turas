@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 @testable import Turas
 
@@ -147,6 +148,12 @@ actor FakeSearchSource: SearchSource {
     struct Query: Equatable {
         let query: String
         let mode: TransportMode?
+        var near: CLLocationCoordinate2D? = nil
+
+        static func == (a: Query, b: Query) -> Bool {
+            a.query == b.query && a.mode == b.mode
+                && a.near?.latitude == b.near?.latitude && a.near?.longitude == b.near?.longitude
+        }
     }
 
     private let clock: ManualClock?
@@ -171,8 +178,8 @@ actor FakeSearchSource: SearchSource {
     func setError(_ error: Error?) { self.error = error }
     func setDelay(_ delay: Duration?) { self.delay = delay }
 
-    func search(query: String, mode: TransportMode?) async throws -> SearchResponse {
-        queries.append(Query(query: query, mode: mode))
+    func search(query: String, mode: TransportMode?, near: CLLocationCoordinate2D?) async throws -> SearchResponse {
+        queries.append(Query(query: query, mode: mode, near: near))
         // Snapshot before suspending: a later setResponse must not change an
         // answer already in flight.
         let (response, error, delay) = (self.response, self.error, self.delay)
@@ -291,7 +298,9 @@ actor FakeStopSource: StopSource {
         for continuation in waiting.removeValue(forKey: stopId) ?? [] { continuation.resume() }
     }
 
-    func fetchDepartures(stopId: String) async throws -> StopDepartures {
+    /// Several stops are recorded, answered and held as one key, "A,B,C".
+    func fetchDepartures(stopIds ids: [String]) async throws -> StopDepartures {
+        let stopId = ids.joined(separator: ",")
         stopIds.append(stopId)
         // Decide the answer before holding: a later setResponse must not
         // change an answer already in flight.

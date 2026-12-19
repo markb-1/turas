@@ -471,6 +471,25 @@ final class RouteFocusModelTests: XCTestCase {
         nameless.stop()
     }
 
+    func testARouteThereListsOnlyTheTripsThatGoThere() async {
+        let source = FakeFocusSource()
+        await source.setArrivals([train("short", "Sandyford", minutes: 2), train("b1", "Brides Glen", minutes: 5),
+                                  train("n", nil, minutes: 7), train("p1", "Parnell", minutes: 9), train("s1", "Sandyford", minutes: 12)])
+        await source.setVehicles([vehicle("parnell", route: "39A", direction: 0, headsign: "Parnell"),
+                                  vehicle("brides", route: "39A", direction: 0, headsign: "Brides Glen"),
+                                  vehicle("sandyford", route: "39A", direction: 0, headsign: "Sandyford")])
+        var target = target(stop: FocusStop(outbound[1]), headsign: "Brides Glen")
+        target.destinations = ["Brides Glen", "Sandyford"]
+        let model = makeModel(target: target, source: source, staticSource: await staticSource(), shapes: [:])
+        await model.start()
+        XCTAssertEqual(model.upcoming(now: clock.now).map(\.id), ["short", "b1", "n", "s1"], "every destination past the place, none short of it")
+        XCTAssertEqual(model.mapVehicles(now: clock.now).map(\.id), ["brides", "sandyford"])
+        XCTAssertEqual(model.title, "To Brides Glen")
+        await model.flipDirection()
+        XCTAssertEqual(model.upcoming(now: clock.now).count, 5, "the other way was not asked for")
+        model.stop()
+    }
+
     // MARK: - The map
 
     func testARowsMapShowsItsDestinationsVehiclesOnly() async {

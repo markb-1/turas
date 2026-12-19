@@ -15,13 +15,13 @@ final class FakeSearchSourceTests: XCTestCase {
         await source.setDelay(.seconds(1))
         await source.setResponse(response("first"))
 
-        let held = Task { try await source.search(query: "a", mode: .bus) }
+        let held = Task { try await source.search(query: "a", mode: .bus, near: nil) }
         await waitUntil("first search held") { source.queryCount == 1 && clock.sleeperCount == 1 }
         XCTAssertEqual(source.answerCount, 0)
 
         await source.setResponse(response("second"))
         await source.setDelay(nil)
-        let newer = try await source.search(query: "ab", mode: .bus)
+        let newer = try await source.search(query: "ab", mode: .bus, near: nil)
         XCTAssertEqual(newer.stops.map(\.name), ["second"])
         XCTAssertEqual(source.answerCount, 1, "the newer answer is delivered first")
 
