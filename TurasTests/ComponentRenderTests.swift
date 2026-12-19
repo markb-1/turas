@@ -64,7 +64,7 @@ final class ComponentRenderTests: XCTestCase {
 
         let centre = CLLocationCoordinate2D(latitude: 53.34, longitude: -6.26)
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaceSearch(), clock: clock.appClock)
-        render(SearchResultsView(search: search, mapCentre: centre, onSelectStop: { _ in }, onSelectRoute: { _ in }, onSelectPlace: { _ in }))
+        render(SearchResultsView(search: search, mapCentre: centre, onSelectRouteThere: { _ in }, onSelectStop: { _ in }, onSelectRoute: { _ in }, onSelectPlace: { _ in }))
 
         let target = RouteFocusTarget(route: RouteRef(name: "39A", agencyId: "1"), mode: .bus, direction: 0, headsign: "Ongar", stop: nil)
         let store = StaticDataStore(source: EmptyStaticSource(), bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })

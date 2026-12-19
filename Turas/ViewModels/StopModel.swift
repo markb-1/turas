@@ -3,7 +3,7 @@ import Foundation
 import os
 import SwiftUI
 
-/// Everything leaving one stop, refreshed every 30 s while the stop view
+/// Everything leaving one stop (or several same-named ones as one board), refreshed every 30 s while the stop view
 /// is open and in the foreground. Route focus over the stop view pauses
 /// it; closing focus resumes it with a fetch. A failed refresh keeps the
 /// last rows; a 404 means the stop left the timetable and ends polling.
@@ -82,11 +82,18 @@ final class StopModel: ObservableObject {
 
     /// "Stop 7602 · 240 m", either part alone, or nil with neither. Only bus
     /// stops show a code: Luas and rail codes are TFI internals riders never see.
-    var caption: String? { Self.caption(mode: target.mode, code: info?.code, distanceMetres: distanceFromUser) }
+    /// Several bus stops say how many ("4 stops · 240 m"): one code would be
+    /// wrong for the rest. A Luas or rail station's platforms are one place
+    /// to a rider, so they are not counted.
+    var caption: String? {
+        Self.caption(mode: target.mode, code: info?.code, distanceMetres: distanceFromUser, stopCount: target.memberIds.count)
+    }
 
-    nonisolated static func caption(mode: TransportMode, code: String?, distanceMetres: Int?) -> String? {
+    nonisolated static func caption(mode: TransportMode, code: String?, distanceMetres: Int?, stopCount: Int = 1) -> String? {
         var parts: [String] = []
-        if mode == .bus, let code, !code.isEmpty {
+        if mode == .bus, stopCount > 1 {
+            parts.append("\(stopCount) stops")
+        } else if mode == .bus, let code, !code.isEmpty {
             parts.append("Stop \(code)")
         }
         if let distanceMetres {
@@ -95,9 +102,13 @@ final class StopModel: ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// The stop to highlight when a row opens route focus.
-    var focusStop: FocusStop {
-        FocusStop(id: target.id, name: name, lat: target.lat, lon: target.lon)
+    /// The stop to highlight when a row opens route focus: the member it
+    /// leaves from (several stops answer as one board). Only the first
+    /// member's place is known, and they are all within a short walk; route
+    /// focus takes the member's own from the route's stop list.
+    func focusStop(for departure: NearbyDeparture) -> FocusStop {
+        let id = target.memberIds.contains(departure.stopId) ? departure.stopId : target.id
+        return FocusStop(id: id, name: name, lat: target.lat, lon: target.lon)
     }
 
     // MARK: - Lifecycle
@@ -196,9 +207,9 @@ final class StopModel: ObservableObject {
     func refresh() async {
         guard !isStopped, !isGone else { return }
         let generation = generation
-        let (source, stopId) = (source, target.id)
+        let (source, stopIds) = (source, target.memberIds)
         do {
-            let response = try await source.fetchDepartures(stopId: stopId)
+            let response = try await source.fetchDepartures(stopIds: stopIds)
             guard generation == self.generation, !isStopped else { return }
             info = response.stop
             departures = response.departures

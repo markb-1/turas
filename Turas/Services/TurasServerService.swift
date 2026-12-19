@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import os
 
@@ -107,21 +108,27 @@ actor TurasServerService {
     }
 
     /// Searches stops and routes by name. With a mode, that mode's results
-    /// come first.
-    func search(query: String, mode: TransportMode?) async throws -> SearchResponse {
+    /// come first. With a point, the server also lists the routes that go to
+    /// the place from stops near it, and merges same-named stops.
+    func search(query: String, mode: TransportMode?, near: CLLocationCoordinate2D?) async throws -> SearchResponse {
         var items = [URLQueryItem(name: "q", value: query)]
         if let mode {
             items.append(URLQueryItem(name: "mode", value: mode.rawValue))
+        }
+        if let near {
+            items.append(URLQueryItem(name: "lat", value: String(format: "%.6f", near.latitude)))
+            items.append(URLQueryItem(name: "lon", value: String(format: "%.6f", near.longitude)))
         }
         let data = try await get("/api/v1/search", query: items)
         return try ServerJSON.decoder.decode(SearchResponse.self, from: data)
     }
 
-    /// Fetches everything leaving one stop: the rows of the stop view.
-    /// 404 means the stop is not in the timetable.
-    func fetchDepartures(stopId: String) async throws -> StopDepartures {
+    /// Fetches everything leaving one stop, or several same-named stops as
+    /// one board (nearest first; the server describes the first it knows):
+    /// the rows of the stop view. 404 means none is in the timetable.
+    func fetchDepartures(stopIds: [String]) async throws -> StopDepartures {
         let data = try await get("/api/v1/departures", query: [
-            URLQueryItem(name: "stop_id", value: stopId),
+            URLQueryItem(name: "stop_id", value: stopIds.joined(separator: ",")),
         ])
         return try ServerJSON.decoder.decode(StopDepartures.self, from: data)
     }
@@ -213,7 +220,7 @@ protocol NearbySource: Sendable {
 
 /// Where SearchModel gets stop and route matches.
 protocol SearchSource: Sendable {
-    func search(query: String, mode: TransportMode?) async throws -> SearchResponse
+    func search(query: String, mode: TransportMode?, near: CLLocationCoordinate2D?) async throws -> SearchResponse
 }
 
 /// Where RouteFocusModel gets vehicles and arrivals.
@@ -225,7 +232,7 @@ protocol FocusSource: Sendable {
 
 /// Where StopModel gets a stop's departures.
 protocol StopSource: Sendable {
-    func fetchDepartures(stopId: String) async throws -> StopDepartures
+    func fetchDepartures(stopIds: [String]) async throws -> StopDepartures
 }
 
 /// Where StationStore gets the Luas and train station lists.

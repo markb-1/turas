@@ -85,7 +85,7 @@ final class StopModelTests: XCTestCase {
         let model = makeModel(source: source, target: StopTarget(id: collegeGreen.id, name: "College Grn", lat: collegeGreen.lat, lon: collegeGreen.lon, mode: .bus))
         await startAndSettle(model)
         XCTAssertEqual(model.name, "College Green")
-        XCTAssertEqual(model.focusStop, FocusStop(id: collegeGreen.id, name: "College Green", lat: collegeGreen.lat, lon: collegeGreen.lon))
+        XCTAssertEqual(model.focusStop(for: model.departures[0]), FocusStop(id: collegeGreen.id, name: "College Green", lat: collegeGreen.lat, lon: collegeGreen.lon))
         model.stop()
     }
 
@@ -420,5 +420,41 @@ final class StopModelTests: XCTestCase {
         await unlocated.start()
         XCTAssertNil(unlocated.caption, "no code and no location: no caption line")
         unlocated.stop()
+    }
+
+    // MARK: - A merged stop
+
+    private let merged = StopTarget(id: "A", name: "Dundrum Luas", lat: 53.2925, lon: -6.2449, mode: .bus, memberIds: ["A", "B", "C", "D"])
+
+    func testAMergedStopFetchesEveryMemberInOneRequest() async {
+        let source = FakeStopSource()
+        let info = StopInfo(id: "A", name: "Dundrum Luas", code: "2826", lat: 53.2925, lon: -6.2449, modes: [.bus])
+        let row = NearbyDeparture(route: "14", agencyId: "1", direction: 0, headsign: "Dundrum Luas Station", stopId: "C", distanceM: 0,
+                                  times: [SampleData.time(4)])
+        await source.setResponse(StopDepartures(stop: info, departures: [row]), for: "A,B,C,D")
+        let model = makeModel(source: source, target: merged)
+        await model.start()
+        let calls = await source.stopIds
+        XCTAssertEqual(calls, ["A,B,C,D"])
+        XCTAssertEqual(model.departures.map(\.stopId), ["C"])
+        XCTAssertTrue(model.target.isMerged)
+        model.stop()
+    }
+
+    func testAMergedStopsCaptionCountsItsStopsInsteadOfOneCode() async {
+        XCTAssertEqual(StopModel.caption(mode: .bus, code: "2826", distanceMetres: 240, stopCount: 4), "4 stops · 240 m")
+        XCTAssertNil(StopModel.caption(mode: .luas, code: nil, distanceMetres: nil, stopCount: 2), "a station's platforms are one place")
+        XCTAssertEqual(StopModel.caption(mode: .bus, code: "2826", distanceMetres: nil, stopCount: 1), "Stop 2826")
+    }
+
+    func testARowOfAMergedStopOpensRouteFocusAtItsOwnStop() {
+        let model = makeModel(source: FakeStopSource(), target: merged)
+        let row = NearbyDeparture(route: "14", agencyId: "1", direction: 0, headsign: "Dundrum Luas Station", stopId: "C", distanceM: 0, times: [])
+        XCTAssertEqual(model.focusStop(for: row).id, "C", "the member the row leaves from")
+        XCTAssertEqual(model.focusStop(for: row).name, "Dundrum Luas")
+        let elsewhere = NearbyDeparture(route: "14", agencyId: "1", direction: 0, headsign: nil, stopId: "Z", distanceM: 0, times: [])
+        XCTAssertEqual(model.focusStop(for: elsewhere).id, "A", "a stop that is not a member is not trusted")
+        let single = makeModel(source: FakeStopSource())
+        XCTAssertEqual(single.focusStop(for: row).id, collegeGreen.id, "one stop: always itself, as before")
     }
 }

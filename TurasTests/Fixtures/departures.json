@@ -56,6 +56,23 @@
           "cancelled": false
         }
       ]
+    },
+    {
+      "route": "16",
+      "agency_id": "5249",
+      "direction": 0,
+      "headsign": "Dublin Airport",
+      "stop_id": "8220DB000401",
+      "distance_m": 0,
+      "times": [
+        {
+          "trip_id": "5913_57002",
+          "at": "2026-10-10T11:08:00Z",
+          "delay": 60,
+          "source": "realtime",
+          "cancelled": false
+        }
+      ]
     }
   ]
 }

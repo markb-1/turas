@@ -50,6 +50,16 @@ struct RouteFocusTarget: Hashable, Sendable {
     let stop: FocusStop?
     /// The trips whose times the opened row showed; empty from search.
     var rowTrips: Set<String> = []
+    /// From a route that goes to a searched place: every destination of the
+    /// trips that get there from `stop`. Empty: the headsign alone.
+    var destinations: [String] = []
+
+    /// The destinations the times are narrowed to.
+    var narrowedTo: [String] {
+        if !destinations.isEmpty { return destinations }
+        guard let headsign, !headsign.isEmpty else { return [] }
+        return [headsign]
+    }
 }
 
 /// One route, direction and stop: the line (bundled shape), the stops, the
@@ -208,17 +218,19 @@ final class RouteFocusModel: ObservableObject {
         listed(now: now).arrivals
     }
 
-    /// The upcoming arrivals, and the destination they were narrowed to (nil
-    /// when they were not).
-    private func listed(now: Date) -> (arrivals: [StopArrival], destination: String?) {
+    /// The upcoming arrivals, and the destinations they were narrowed to
+    /// (empty when they were not). A route that goes to a searched place
+    /// narrows them to the trips that get there, so a short run is not offered.
+    private func listed(now: Date) -> (arrivals: [StopArrival], destinations: [String]) {
         let all = Upcoming.arrivals(arrivals, now: now)
-        guard requestedStop != nil, let destination = target.headsign, !destination.isEmpty else { return (all, nil) }
+        let destinations = target.narrowedTo
+        guard requestedStop != nil, !destinations.isEmpty else { return (all, []) }
         let matching = Set(all.filter { arrival in
             guard let headsign = arrival.headsign, !headsign.isEmpty else { return true }
-            return headsign == destination // the server spells both the same
+            return destinations.contains(headsign) // the server spells both the same
         }.map(\.id))
-        guard !matching.isEmpty else { return (all, nil) }
-        return (all.filter { matching.contains($0.id) || target.rowTrips.contains($0.id) }, destination)
+        guard !matching.isEmpty else { return (all, []) }
+        return (all.filter { matching.contains($0.id) || target.rowTrips.contains($0.id) }, destinations)
     }
 
     /// The vehicles to draw, by the same rule as the times: opened from a
@@ -227,12 +239,12 @@ final class RouteFocusModel: ObservableObject {
     /// times are not narrowed. The vehicle feed spells destinations its own
     /// way ("UCD Belfield"), so a name that is part of the other counts.
     func mapVehicles(now: Date) -> [Vehicle] {
-        let (listed, destination) = listed(now: now)
-        guard let destination else { return vehicles }
+        let (listed, destinations) = listed(now: now)
+        guard !destinations.isEmpty else { return vehicles }
         let trips = Set(listed.map(\.id))
         return vehicles.filter { vehicle in
             guard let headsign = vehicle.headsign, !headsign.isEmpty else { return true }
-            return trips.contains(vehicle.tripId) || DestinationMatch(headsign, destination) != .different
+            return trips.contains(vehicle.tripId) || destinations.contains { DestinationMatch(headsign, $0) != .different }
         }
     }
 
