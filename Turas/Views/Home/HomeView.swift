@@ -131,6 +131,7 @@ struct HomeView: View {
                 SearchResultsView(
                     search: model.search,
                     mapCentre: model.centre,
+                    onSelectRouteThere: model.selectRouteThereResult,
                     onSelectStop: model.selectStopResult,
                     onSelectRoute: model.selectRouteResult,
                     onSelectPlace: model.selectPlaceResult

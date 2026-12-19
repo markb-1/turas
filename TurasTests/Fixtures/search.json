@@ -7,6 +7,9 @@
       "lon": -6.1336,
       "modes": [
         "train"
+      ],
+      "stop_ids": [
+        "8350IR0032"
       ]
     },
     {
@@ -17,6 +20,19 @@
       "modes": [
         "bus",
         "luas"
+      ],
+      "stop_ids": [
+        "8220DB002039",
+        "8220DB002040"
+      ]
+    },
+    {
+      "id": "8220DB004321",
+      "name": "Dún Laoghaire Road",
+      "lat": 53.2701,
+      "lon": -6.1402,
+      "modes": [
+        "bus"
       ]
     }
   ],
@@ -34,6 +50,49 @@
       "agency_id": "5401",
       "mode": "bus",
       "headsign_outbound": "Loughlinstown"
+    }
+  ],
+  "routes_there": [
+    {
+      "name": "DART",
+      "agency_id": "IR",
+      "agency_name": "Irish Rail",
+      "mode": "train",
+      "direction": 1,
+      "headsign": "Bray (Daly)",
+      "headsigns": [
+        "Bray (Daly)",
+        "Greystones"
+      ],
+      "from": {
+        "id": "8220IR0132",
+        "name": "Tara Street",
+        "lat": 53.3471,
+        "lon": -6.2546,
+        "distance_m": 420
+      },
+      "to": {
+        "id": "8350IR0032",
+        "name": "Dún Laoghaire (Mallin)"
+      }
+    },
+    {
+      "name": "7",
+      "agency_id": "5401",
+      "mode": "bus",
+      "direction": 0,
+      "headsigns": [],
+      "from": {
+        "id": "8220DB000400",
+        "name": "College Green",
+        "lat": 53.3441,
+        "lon": -6.2595,
+        "distance_m": 90
+      },
+      "to": {
+        "id": "8220DB002039",
+        "name": "Dún Laoghaire"
+      }
     }
   ]
 }

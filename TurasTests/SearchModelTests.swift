@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 @testable import Turas
 
@@ -226,6 +227,84 @@ final class SearchModelTests: XCTestCase {
         let queries = await source.queries
         XCTAssertEqual(queries.map(\.mode), [.bus, .train])
         XCTAssertEqual(model.mode, .train)
+    }
+
+    // MARK: - Routes that go there
+
+    private func routeThere(_ name: String, headsign: String = "Dundrum Luas Station") -> RouteThereResult {
+        RouteThereResult(name: name, agencyId: "1", agencyName: "Dublin Bus", mode: .bus, direction: 0, headsign: headsign, headsigns: [headsign],
+                         from: .init(id: "F", name: "Dame Street", lat: 53.3439, lon: -6.263, distanceMetres: 230), to: .init(id: "T", name: "Dundrum Luas"))
+    }
+
+    private func route(_ name: String, outbound: String, inbound: String) -> RouteSearchResult {
+        RouteSearchResult(name: name, agencyId: "1", agencyName: "Dublin Bus", mode: .bus, headsignOutbound: outbound, headsignInbound: inbound)
+    }
+
+    func testTheSearchedPointIsSentWithTheQuery() async {
+        let source = FakeSearchSource()
+        let model = makeModel(source: source, places: FakePlaceSearch())
+        await type("dundrum", into: model, source: source, expectingQueries: 1)
+        model.near = CLLocationCoordinate2D(latitude: 53.3441, longitude: -6.2595)
+        await type("dundrum l", into: model, source: source, expectingQueries: 2)
+        let queries = await source.queries
+        XCTAssertNil(queries[0].near, "nothing to send before the map has settled")
+        XCTAssertEqual(queries[1].near?.latitude, 53.3441)
+        XCTAssertEqual(queries[1].near?.longitude, -6.2595)
+    }
+
+    func testRoutesThereComeFirstAndHideTheRoutesThatOnlyEndThere() async {
+        let source = FakeSearchSource()
+        await source.setResponse(SearchResponse(
+            stops: [stop("Dundrum Luas")],
+            routes: [route("14", outbound: "Dundrum Luas Station", inbound: "Beaumont"), route("44B", outbound: "Glencullen", inbound: "Dundrum Luas")],
+            routesThere: [routeThere("14"), routeThere("Green", headsign: "Brides Glen")]
+        ))
+        let places = FakePlaceSearch()
+        await places.setResults([place("Dundrum Town Centre")])
+        let model = makeModel(source: source, places: places)
+        await type("Dundrum", into: model, source: source, expectingQueries: 1)
+        XCTAssertEqual(model.results.routesThere.map(\.name), ["14", "Green"])
+        XCTAssertEqual(model.results.routes, [], "matched by a headsign only: the two-ended rows go")
+        XCTAssertEqual(model.results.order, [.routesThere, .routes, .stops, .places])
+        XCTAssertFalse(model.results.isEmpty)
+    }
+
+    func testWithoutRoutesThereTheRoutesShowAsBefore() async {
+        let source = FakeSearchSource()
+        let routes = [route("14", outbound: "Dundrum Luas Station", inbound: "Beaumont")]
+        await source.setResponse(SearchResponse(stops: [stop("Dundrum Luas")], routes: routes))
+        let model = makeModel(source: source, places: FakePlaceSearch())
+        await type("dundrum", into: model, source: source, expectingQueries: 1)
+        XCTAssertEqual(model.results.routes, routes, "an older server, or no route goes there from near here")
+        XCTAssertEqual(model.results.order, [.routesThere, .routes, .stops, .places])
+
+        await source.setResponse(SearchResponse(stops: [], routes: routes, routesThere: []))
+        model.retry()
+        await waitUntil { self.clock.sleeperCount == 1 }
+        clock.advance(by: 0.25)
+        await waitUntil { source.queryCount == 2 && !model.isSearching }
+        XCTAssertEqual(model.results.routes, routes, "an empty list hides nothing")
+    }
+
+    func testARouteNumberPutsThatRouteFirst() async {
+        let source = FakeSearchSource()
+        await source.setResponse(SearchResponse(
+            stops: [stop("39A Stop")],
+            routes: [route("39A", outbound: "Ongar", inbound: "UCD Belfield"), route("39", outbound: "Ongar", inbound: "Burlington Road")],
+            routesThere: [routeThere("39X", headsign: "39A Stop")]
+        ))
+        let model = makeModel(source: source, places: FakePlaceSearch())
+        await type("39a", into: model, source: source, expectingQueries: 1)
+        XCTAssertEqual(model.results.order, [.routes, .routesThere, .stops, .places])
+        XCTAssertEqual(model.results.routes.map(\.name), ["39A"], "39 matches only by its headsign")
+    }
+
+    func testRoutesThereAreCappedAtEight() async {
+        let source = FakeSearchSource()
+        await source.setResponse(SearchResponse(stops: [], routes: [], routesThere: (1...10).map { routeThere("R\($0)") }))
+        let model = makeModel(source: source, places: FakePlaceSearch())
+        await type("x", into: model, source: source, expectingQueries: 1)
+        XCTAssertEqual(model.results.routesThere.count, 8)
     }
 
     func testQueryIsTrimmed() async {

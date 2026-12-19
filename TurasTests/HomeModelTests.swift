@@ -716,6 +716,65 @@ final class HomeModelTests: XCTestCase {
         XCTAssertTrue(model.nearby.hasPendingFetch, "nothing was fetched before focus: the timeline fetches where the map is")
     }
 
+    func testSearchIsFromWhereTheTimelineIs() async {
+        let model = makeModel()
+        XCTAssertNil(model.search.near, "before the map settles there is nowhere to search from")
+        await loadTimeline(model)
+        XCTAssertEqual(model.search.near?.latitude, collegeGreen.latitude)
+        model.openStop(dameStreetStop)
+        model.mapCameraSettled(centre: dameStreetStop.coordinate)
+        XCTAssertEqual(model.search.near?.latitude, collegeGreen.latitude, "the stop view's camera is not where the user is")
+        model.beginSearch()
+        XCTAssertEqual(model.search.near?.latitude, collegeGreen.latitude)
+        XCTAssertEqual(model.search.near?.longitude, collegeGreen.longitude)
+    }
+
+    func testRouteThereResultOpensFocusAtItsStopInItsDirection() async {
+        let model = makeModel()
+        await loadTimeline(model)
+        model.beginSearch()
+        let result = RouteThereResult(name: "14", agencyId: "1", agencyName: "Dublin Bus", mode: .bus, direction: 1, headsign: "Dundrum Luas Station",
+                                      headsigns: ["Dundrum Luas Station", "Dundrum Village"],
+                                      from: .init(id: "8220DB000401", name: "Dame Street", lat: 53.3439, lon: -6.263, distanceMetres: 230),
+                                      to: .init(id: "T", name: "Dundrum Luas"))
+        model.selectRouteThereResult(result)
+        var expected = RouteFocusTarget(route: RouteRef(name: "14", agencyId: "1"), mode: .bus, direction: 1, headsign: "Dundrum Luas Station",
+                                        stop: FocusStop(id: "8220DB000401", name: "Dame Street", lat: 53.3439, lon: -6.263))
+        expected.destinations = ["Dundrum Luas Station", "Dundrum Village"]
+        XCTAssertEqual(model.screen, .focus(expected))
+        XCTAssertEqual(model.search.query, "")
+        await waitUntil { self.focusSource.arrivalFetchCount == 1 }
+
+        model.closeFocus()
+        XCTAssertEqual(model.screen, .timeline)
+        assertCentre(model.cameraPosition, is: collegeGreen)
+    }
+
+    func testMergedStopResultOpensOneStopViewForAllItsStops() async throws {
+        let model = makeModel()
+        await loadTimeline(model)
+        model.beginSearch()
+        let result = StopSearchResult(id: SampleData.collegeGreen.id, name: "College Green", lat: SampleData.collegeGreen.lat, lon: SampleData.collegeGreen.lon,
+                                      modes: [.bus], stopIds: [SampleData.collegeGreen.id, SampleData.dameStreet.id])
+        let both = [SampleData.collegeGreen.id, SampleData.dameStreet.id].joined(separator: ",")
+        let row = NearbyDeparture(route: "16", agencyId: "1", direction: 1, headsign: "Ballinteer", stopId: SampleData.dameStreet.id, distanceM: 0,
+                                  times: [SampleData.time(5)])
+        let info = StopInfo(id: SampleData.collegeGreen.id, name: "College Green", code: "400", lat: SampleData.collegeGreen.lat,
+                            lon: SampleData.collegeGreen.lon, modes: [.bus])
+        await stopSource.setResponse(StopDepartures(stop: info, departures: [row]), for: both)
+        model.selectStopResult(result)
+
+        guard case .stop(let target) = model.screen else { return XCTFail("expected the stop view") }
+        XCTAssertEqual(target.memberIds, [SampleData.collegeGreen.id, SampleData.dameStreet.id])
+        await waitUntil { model.stop?.departures.count == 1 }
+        let calls = await stopSource.stopIds
+        XCTAssertEqual(calls, [both], "one request for both stops")
+
+        model.openFocus(departure: try XCTUnwrap(model.stop?.departures.first))
+        guard case .focus(let focus) = model.screen else { return XCTFail("expected route focus") }
+        XCTAssertEqual(focus.stop?.id, SampleData.dameStreet.id, "at the stop the row leaves from")
+    }
+
     // MARK: - Route focus
 
     func testRouteResultDuringFocusReplacesItAndBackRestoresTheTimeline() async throws {

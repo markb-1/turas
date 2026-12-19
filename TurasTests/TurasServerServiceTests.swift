@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 @testable import Turas
 
@@ -166,15 +167,23 @@ final class TurasServerServiceTests: XCTestCase {
         StubURLProtocol.stub.set(body: Data(#"{"stops": [], "routes": [{"name": "39A", "agency_id": "1", "mode": "bus"}]}"#.utf8))
         let service = makeService()
 
-        let withMode = try await service.search(query: "dún laoghaire", mode: .train)
+        let withMode = try await service.search(query: "dún laoghaire", mode: .train, near: nil)
         XCTAssertEqual(withMode.routes.map(\.name), ["39A"])
         var url = try XCTUnwrap(StubURLProtocol.stub.recordedRequests.last?.url)
         XCTAssertEqual(url.path, "/api/v1/search")
         XCTAssertEqual(url.query, "q=d%C3%BAn%20laoghaire&mode=train")
 
-        _ = try await service.search(query: "39", mode: nil)
+        _ = try await service.search(query: "39", mode: nil, near: nil)
         url = try XCTUnwrap(StubURLProtocol.stub.recordedRequests.last?.url)
         XCTAssertEqual(url.query, "q=39", "no mode parameter when none is given")
+    }
+
+    func testSearchSendsTheSearchedPoint() async throws {
+        StubURLProtocol.stub.set(body: Data(#"{"stops": [], "routes": []}"#.utf8))
+        let near = CLLocationCoordinate2D(latitude: 53.3441, longitude: -6.2595)
+        _ = try await makeService().search(query: "dundrum", mode: .bus, near: near)
+        let url = try XCTUnwrap(StubURLProtocol.stub.recordedRequests.last?.url)
+        XCTAssertEqual(url.query, "q=dundrum&mode=bus&lat=53.344100&lon=-6.259500")
     }
 
     func testFetchDeparturesQueryAndDecoding() async throws {
@@ -184,7 +193,7 @@ final class TurasServerServiceTests: XCTestCase {
                          "times": [{"trip_id": "t1", "at": "2026-10-12T18:52:00Z", "delay": 0, "source": "live", "cancelled": false}]}]}
         """.utf8))
 
-        let response = try await makeService().fetchDepartures(stopId: "8220DB000400")
+        let response = try await makeService().fetchDepartures(stopIds: ["8220DB000400"])
 
         XCTAssertEqual(response.stop.code, "400")
         XCTAssertEqual(response.departures.map(\.route), ["39A"])
@@ -195,10 +204,19 @@ final class TurasServerServiceTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), "test-key")
     }
 
+    func testFetchDeparturesForSeveralStopsSendsOneList() async throws {
+        StubURLProtocol.stub.set(body: Data("""
+        {"stop": {"id": "A", "name": "Dundrum Luas", "lat": 53.29, "lon": -6.24, "modes": ["bus"]}, "departures": []}
+        """.utf8))
+        _ = try await makeService().fetchDepartures(stopIds: ["A", "B", "C"])
+        let url = try XCTUnwrap(StubURLProtocol.stub.recordedRequests.first?.url)
+        XCTAssertEqual(url.query, "stop_id=A,B,C")
+    }
+
     func testFetchDepartures404IsReported() async throws {
         StubURLProtocol.stub.set(statusCode: 404, body: Data(#"{"error": "unknown stop"}"#.utf8))
         do {
-            _ = try await makeService().fetchDepartures(stopId: "nope")
+            _ = try await makeService().fetchDepartures(stopIds: ["nope"])
             XCTFail("expected an error")
         } catch let error as TurasServerError {
             XCTAssertEqual(error, .httpError(statusCode: 404))

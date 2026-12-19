@@ -1,24 +1,38 @@
+import CoreLocation
 import Foundation
 import os
 
-/// One search box, three groups: stops and routes from the server, places
-/// from MapKit. Typing is debounced 250 ms; the server and MapKit are
-/// queried together and either may fail without hiding the other. A newer
-/// query cancels the older one, and an older answer is never applied.
+/// One search box, four groups: routes that go to the place, routes and
+/// stops from the server, places from MapKit. Typing is debounced 250 ms; the
+/// server and MapKit are queried together and either may fail without hiding
+/// the other. A newer query cancels the older one, and an older answer is
+/// never applied.
 @MainActor
 final class SearchModel: ObservableObject {
+    enum Section: Equatable, Sendable {
+        case routesThere, routes, stops, places
+    }
+
     struct Results: Equatable, Sendable {
+        var routesThere: [RouteThereResult] = []
         var stops: [StopSearchResult] = []
         var routes: [RouteSearchResult] = []
         var places: [PlaceResult] = []
+        /// The order the groups show in (empty ones are skipped).
+        var order: [Section] = SearchModel.placeOrder
 
-        var isEmpty: Bool { stops.isEmpty && routes.isEmpty && places.isEmpty }
+        var isEmpty: Bool { routesThere.isEmpty && stops.isEmpty && routes.isEmpty && places.isEmpty }
 
         static let none = Results()
     }
 
+    /// A place: how to get there first.
+    nonisolated static let placeOrder: [Section] = [.routesThere, .routes, .stops, .places]
+    /// A route's own name: that route first.
+    nonisolated static let routeOrder: [Section] = [.routes, .routesThere, .stops, .places]
+
     static let debounce: Duration = .milliseconds(250)
-    static let groupLimit = 8
+    nonisolated static let groupLimit = 8
     /// The longest query the server accepts.
     static let maxQueryLength = 64
 
@@ -33,6 +47,10 @@ final class SearchModel: ObservableObject {
     /// routes mean nothing.
     @Published private(set) var serverFailed = false
     @Published private(set) var mode: TransportMode
+    /// Where to search from: the timeline's place (HomeModel keeps it). The
+    /// server lists the routes that go to the place from stops near it, and
+    /// merges same-named stops only when given it.
+    var near: CLLocationCoordinate2D?
 
     private let source: SearchSource
     private let places: PlaceSearching
@@ -86,12 +104,12 @@ final class SearchModel: ObservableObject {
             return
         }
         isSearching = true
-        let (source, places, clock, mode) = (source, places, clock, mode)
+        let (source, places, clock, mode, near) = (source, places, clock, mode, near)
         task = Task { [weak self] in
             guard (try? await clock.sleep(Self.debounce)) != nil else { return }
             async let server: SearchResponse? = {
                 do {
-                    return try await source.search(query: text, mode: mode)
+                    return try await source.search(query: text, mode: mode, near: near)
                 } catch {
                     if !ServerErrorText.isCancellation(error) {
                         Self.logger.warning("Search failed: \(error.localizedDescription)")
@@ -111,14 +129,31 @@ final class SearchModel: ObservableObject {
             }()
             let (response, placeResults) = await (server, found)
             guard let self, !Task.isCancelled, self.generation == generation else { return }
-            self.results = Results(
-                stops: Array((response?.stops ?? []).prefix(Self.groupLimit)),
-                routes: Array((response?.routes ?? []).prefix(Self.groupLimit)),
-                places: Array(placeResults.filter(Self.isInIreland).prefix(Self.groupLimit))
-            )
+            self.results = Self.results(query: text, response: response, places: placeResults)
             self.serverFailed = response == nil
             self.isSearching = false
         }
+    }
+
+    /// The groups to show for an answer. When routes go there, the routes
+    /// that matched only by a headsign go: they are the two-ended rows
+    /// ("Glencullen ⇄ Dundrum Luas") the routes there say better. A query
+    /// that is a route's name puts the routes first.
+    nonisolated static func results(query: String, response: SearchResponse?, places: [PlaceResult]) -> Results {
+        let folded = SearchText.fold(query)
+        let routesThere = Array((response?.routesThere ?? []).prefix(groupLimit))
+        var routes = response?.routes ?? []
+        if !routesThere.isEmpty {
+            routes = routes.filter { SearchText.fold($0.name).hasPrefix(folded) }
+        }
+        let isRouteName = !folded.isEmpty && routes.contains { SearchText.fold($0.name) == folded }
+        return Results(
+            routesThere: routesThere,
+            stops: Array((response?.stops ?? []).prefix(groupLimit)),
+            routes: Array(routes.prefix(groupLimit)),
+            places: Array(places.filter(isInIreland).prefix(groupLimit)),
+            order: isRouteName ? routeOrder : placeOrder
+        )
     }
 
     /// MapKit can answer with places far outside the region it was given;

@@ -155,6 +155,34 @@ final class ContractFixtureTests: XCTestCase {
         // No agency_name: the operator falls back to the agency ID.
         XCTAssertNil(response.routes[1].agencyName)
         XCTAssertEqual(response.routes[1].operatorLabel, "Operator 5401")
+
+        // Same-named stops come as one result, nearest first; a server not
+        // given a point (or this one, for a stop alone) may leave stop_ids out.
+        XCTAssertEqual(stop.stopIds, ["8350IR0032"])
+        XCTAssertEqual(response.stops[1].stopIds, ["8220DB002039", "8220DB002040"])
+        XCTAssertEqual(response.stops[2].stopIds, ["8220DB004321"])
+
+        // The routes that go there, each from a stop near the searched point.
+        let there = try XCTUnwrap(response.routesThere)
+        XCTAssertEqual(there.count, 2)
+        let dart = there[0]
+        XCTAssertEqual(dart.ref, RouteRef(name: "DART", agencyId: "IR"))
+        XCTAssertEqual(dart.operatorLabel, "Irish Rail")
+        XCTAssertEqual(dart.mode, .train)
+        XCTAssertEqual(dart.direction, 1)
+        XCTAssertEqual(dart.headsign, "Bray (Daly)")
+        XCTAssertEqual(dart.headsigns, ["Bray (Daly)", "Greystones"])
+        XCTAssertEqual(dart.from, RouteThereResult.FromStop(id: "8220IR0132", name: "Tara Street", lat: 53.3471, lon: -6.2546, distanceMetres: 420))
+        XCTAssertEqual(dart.to, RouteThereResult.ToStop(id: "8350IR0032", name: "Dún Laoghaire (Mallin)"))
+        // No headsign: the row names the stop it goes to, and route focus
+        // lists every time (nothing to narrow them by).
+        let seven = there[1]
+        XCTAssertNil(seven.headsign)
+        XCTAssertEqual(seven.headsigns, [])
+        XCTAssertEqual(seven.destination, "Dún Laoghaire")
+        XCTAssertEqual(seven.operatorLabel, "Operator 5401")
+        XCTAssertEqual(seven.from.distanceMetres, 90)
+        XCTAssertEqual(there.map(\.from.distanceMetres), [420, 90], "the server's order is kept")
     }
 
     func testDepartures() throws {
@@ -163,8 +191,10 @@ final class ContractFixtureTests: XCTestCase {
         // Structure the app relies on.
         XCTAssertFalse(response.departures.isEmpty)
         XCTAssertFalse(response.stop.modes.isEmpty, "the stop lists the modes of its routes")
+        // One board for several stops (stop_id=8220DB000400,8220DB000401): each
+        // row says which it leaves from; the stop is the first one asked.
+        XCTAssertEqual(Set(response.departures.map(\.stopId)), ["8220DB000400", "8220DB000401"])
         for departure in response.departures {
-            XCTAssertEqual(departure.stopId, response.stop.id, "every row is at the requested stop")
             XCTAssertEqual(departure.distanceM, 0)
             XCTAssertLessThanOrEqual(departure.times.count, 3)
             XCTAssertEqual(departure.times.map(\.at), departure.times.map(\.at).sorted(), "times ascend")
@@ -190,6 +220,10 @@ final class ContractFixtureTests: XCTestCase {
         XCTAssertEqual(first.times.map(\.source), [.live, .realtime, .timetable])
         XCTAssertEqual(first.times.map(\.cancelled), [false, false, true])
         XCTAssertNil(response.departures[1].headsign)
+        let other = try XCTUnwrap(response.departures.last)
+        XCTAssertEqual(other.route, "16")
+        XCTAssertEqual(other.headsign, "Dublin Airport")
+        XCTAssertEqual(other.stopId, "8220DB000401")
     }
 
     func testStations() throws {

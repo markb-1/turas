@@ -278,6 +278,7 @@ final class HomeModel: ObservableObject {
             settledSpan = span
         }
         if case .stop = screen { return }
+        search.near = centre
         nearby.cameraSettled(at: centre)
     }
 
@@ -427,6 +428,17 @@ final class HomeModel: ObservableObject {
         fly(to: place.coordinate)
     }
 
+    /// A route that goes to the searched place: focus in the direction that
+    /// heads there, at the stop near the map centre the server chose, listing
+    /// only the trips that get there.
+    func selectRouteThereResult(_ result: RouteThereResult) {
+        search.clear()
+        let from = FocusStop(id: result.from.id, name: result.from.name, lat: result.from.lat, lon: result.from.lon)
+        var target = RouteFocusTarget(route: result.ref, mode: result.mode, direction: result.direction, headsign: result.headsign, stop: from)
+        target.destinations = result.headsigns
+        openFocus(target, centre: centre)
+    }
+
     /// A route result: focus, outbound, at the stop nearest the map centre.
     func selectRouteResult(_ route: RouteSearchResult) {
         search.clear()
@@ -503,7 +515,7 @@ final class HomeModel: ObservableObject {
         let trips = Set(departure.times.map(\.tripId))
         if let stop {
             let target = RouteFocusTarget(route: departure.routeRef, mode: stop.target.mode, direction: departure.direction,
-                                          headsign: departure.headsign, stop: stop.focusStop, rowTrips: trips)
+                                          headsign: departure.headsign, stop: stop.focusStop(for: departure), rowTrips: trips)
             openFocus(target, centre: stop.target.coordinate)
         } else {
             let focusStop = nearby.result?.stop(withId: departure.stopId).map(FocusStop.init)
@@ -578,6 +590,7 @@ final class HomeModel: ObservableObject {
         nearby.resume()
         if let timelineRegion {
             cameraPosition = .region(timelineRegion)
+            search.near = timelineRegion.center
             // A no-op when the rows are for this place; otherwise (opened
             // before the first fetch) the timeline fetches here.
             nearby.cameraSettled(at: timelineRegion.center)
