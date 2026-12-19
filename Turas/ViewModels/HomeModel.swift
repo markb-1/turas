@@ -3,6 +3,7 @@ import CoreLocation
 import Foundation
 import MapKit
 import SwiftUI
+import UIKit
 
 /// The home screen: which panel is showing, the mode, the map camera and
 /// the user's location. Rows, search results, the stop view and route
@@ -108,6 +109,11 @@ final class HomeModel: ObservableObject {
     private var saveNoteTask: Task<Void, Never>?
 
     private let clock: AppClock
+    /// Tells VoiceOver something (a star's "Saved").
+    private let announce: @MainActor (String) -> Void
+    /// While VoiceOver runs the note stays until the screen changes: a timed
+    /// Undo is gone before a VoiceOver user reaches it.
+    private let isVoiceOverRunning: @MainActor () -> Bool
     private let location: LocationProviding
     private let makeFocus: FocusFactory
     private let makeStop: StopFactory
@@ -140,6 +146,8 @@ final class HomeModel: ObservableObject {
         saved: SavedModel,
         location: LocationProviding,
         clock: AppClock = .system,
+        announce: @escaping @MainActor (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) },
+        isVoiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
         refreshRoutes: RouteRefresh? = nil,
         makeFocus: @escaping FocusFactory,
         makeStop: @escaping StopFactory
@@ -149,6 +157,8 @@ final class HomeModel: ObservableObject {
         self.stations = stations
         self.saved = saved
         self.clock = clock
+        self.announce = announce
+        self.isVoiceOverRunning = isVoiceOverRunning
         self.location = location
         self.makeFocus = makeFocus
         self.makeStop = makeStop
@@ -690,10 +700,11 @@ final class HomeModel: ObservableObject {
         return favourites.isSaved(SavedStop(stop.target))
     }
 
-    /// Route focus's route, direction, stop and destinations are saved.
+    /// Route focus's route, direction and stop are saved, narrowed to any
+    /// destinations: "14 to Dundrum Luas" stays filled after ⇄ twice.
     var isFocusSaved: Bool {
         guard let saved = focus?.savedRoute else { return false }
-        return favourites.isSaved(saved)
+        return favourites.savedEntry(matching: saved) != nil
     }
 
     /// The stop view's star: saves the stop (under the server's name once
@@ -710,12 +721,13 @@ final class HomeModel: ObservableObject {
         }
     }
 
-    /// Route focus's star: saves what it shows, or takes it away.
+    /// Route focus's star: saves what it shows, or takes away the entry
+    /// saved for this route, direction and stop.
     func toggleSavedRoute() {
         guard let item = focus?.savedRoute else { return }
         let store = favourites
-        if let index = store.remove(item) {
-            showSaveNote(SaveNote(item: .route, isSaved: false)) { store.save(item, at: index) }
+        if let existing = store.savedEntry(matching: item), let index = store.remove(existing) {
+            showSaveNote(SaveNote(item: .route, isSaved: false)) { store.save(existing, at: index) }
         } else {
             store.save(item)
             showSaveNote(SaveNote(item: .route, isSaved: true)) { store.remove(item) }
@@ -729,10 +741,15 @@ final class HomeModel: ObservableObject {
         undo?()
     }
 
+    /// Shows the note and says it to VoiceOver; it goes after 4 s, or while
+    /// VoiceOver runs, when the screen changes or the star is tapped again.
     private func showSaveNote(_ note: SaveNote, undo: @escaping () -> Void) {
         saveNoteTask?.cancel()
+        saveNoteTask = nil
         saveNote = note
         undoSave = undo
+        announce(note.text)
+        guard !isVoiceOverRunning() else { return }
         let clock = clock
         saveNoteTask = Task { [weak self] in
             guard (try? await clock.sleep(Self.saveNoteDuration)) != nil else { return }

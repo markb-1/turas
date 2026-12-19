@@ -25,7 +25,10 @@ struct RouteFocusView: View {
                 .padding(.horizontal, Theme.gutter)
             // The note is the stack's own child, not an overlay: VoiceOver
             // would take an overlay as part of the scroll view and miss Undo.
+            // First, so VoiceOver reaches it before the rows; drawn on top.
             ZStack(alignment: .topTrailing) {
+                floatingSaveNote
+                    .zIndex(1)
                 ScrollView {
                     LazyVStack(spacing: Theme.cardSpacing) {
                         arrivalsSection
@@ -40,7 +43,6 @@ struct RouteFocusView: View {
                     .padding(.horizontal, Theme.gutter)
                     .padding(.bottom, Theme.gutter)
                 }
-                floatingSaveNote
             }
         }
         .accessibilityElement(children: .contain)

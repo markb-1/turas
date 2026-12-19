@@ -14,6 +14,8 @@ struct SavedListView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     static let emptyMessage = "Star a stop or route to keep it here."
+    /// In place of an item's times when it has not answered for 2 minutes.
+    static let staleText = "Couldn't refresh"
 
     private var list: SavedList { saved.store.saved }
 
@@ -105,9 +107,11 @@ struct SavedListView: View {
 
     private func routeRow(_ route: SavedRouteStop, now: Date) -> some View {
         let distance = saved.distanceMetres(to: route.stop)
-        let arrivals = Upcoming.arrivals(saved.arrivals(for: route), now: now)
+        // Times not refreshed for 2 minutes go: they would look live.
+        let isStale = saved.isStale(route, now: now)
+        let arrivals = isStale ? [] : Upcoming.arrivals(saved.arrivals(for: route), now: now)
         let departure = route.departure(from: arrivals, distanceMetres: distance)
-        let emptyText = saved.hasAnswer(for: route) ? "None in 90 min" : "Loading…"
+        let emptyText = isStale ? Self.staleText : saved.hasAnswer(for: route) ? "None in 90 min" : "Loading…"
         return card(
             Button {
                 guard !editMode.isEditing else { return }
@@ -125,11 +129,14 @@ struct SavedListView: View {
         let board = saved.board(for: stop)
         let caption = StopModel.caption(mode: stop.mode, code: board?.info?.code,
                                         distanceMetres: saved.distanceMetres(to: stop.stop), stopCount: stop.memberIds.count)
-        let next = Array(Upcoming.departures(board?.departures ?? [], now: now).prefix(2))
+        let isStale = saved.isStale(stop, now: now)
+        let next = isStale ? [] : Array(Upcoming.departures(board?.departures ?? [], now: now).prefix(2))
         let status: String? = if board == nil {
             "Loading…"
         } else if board?.isGone == true {
             StopModel.goneMessage
+        } else if isStale {
+            Self.staleText
         } else if next.isEmpty {
             "None in 90 min"
         } else {

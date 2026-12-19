@@ -212,17 +212,26 @@ Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
   journeys are step 3): ☆ in the stop view header saves the stop (`SavedStop`: ID, members,
   mode), ☆ in route focus saves the route, direction, stop and the destinations its times are
   narrowed to (`RouteFocusModel.savedRoute`; none after ⇄ or from a route search result,
-  which then opens with every trip, `RouteFocusTarget.listsAll`). A tap fills the star with
-  "Saved · Undo" (`HomeModel.saveNote`, 4 s, under the star over the list); tapping a filled
-  star removes it with "Removed · Undo", which puts it back where it was.
+  which then opens with every trip, `RouteFocusTarget.listsAll`). The route star is filled
+  when any entry has the same route, direction and stop (`FavouritesStore.savedEntry(matching:)`),
+  and tapping it removes that entry. A tap fills the star with "Saved · Undo"
+  (`HomeModel.saveNote`, under the star over the list, read before the rows) and says "Saved"
+  to VoiceOver; the note goes after 4 s, or while VoiceOver runs when the screen changes.
+  Tapping a filled star removes it with "Removed · Undo", which puts it back where it was.
 - The Saved tab is first in `ModeTabs`; the app reopens on the last tab (`FavouritesStore.lastTab`).
   Saved pauses the timeline (a map move is kept as its return place, fetched when a mode tab
   shows) and `SavedModel` polls while it shows; a stop or route opened from it says "Back to
   saved" and back resumes it. Saved stops' pins carry a star on every tab. Edit (or a swipe)
   reorders and deletes. A saved stop's 404 says it left the timetable and is not asked again.
+- `SavedModel` sends at most 4 requests at once; showing the tab within 10 s of a refresh
+  fetches only new items. Each item keeps its own answer time: one not refreshed for 2 minutes
+  shows "Couldn't refresh" instead of its times, and the tab's banner says it failed only when
+  every item did.
 - `turas.saved.v1` is one JSON document, `{"stops": [...], "routes": [...]}`; a missing key
-  is empty, an entry that does not decode is skipped, and a write keeps keys this build does
-  not know, so journeys can be added as a third key without a migration.
+  is empty and an entry that does not decode is skipped. A write keeps what this build does
+  not know: other keys, unreadable entries in their places, and unknown fields of the entries
+  it shows (`FavouritesStore.merge`). Journeys can be added as a third key without a
+  migration, and going back to an older build loses nothing.
 - At accessibility type sizes the mode tabs stack icon over label, and times (and the
   stop view's and route focus's titles) move under the text.
 - `testTimeStylesInLightAndDark` attaches the timeline, stop view and route focus in light

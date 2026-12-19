@@ -273,6 +273,7 @@ actor FakeStopSource: StopSource {
             SampleData.stopDepartures(for: stop.id).map { (stop.id, $0) }
         })
     private var error: Error?
+    private var errors: [String: Error] = [:]
     private var held: Set<String> = []
     private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
     private(set) var stopIds: [String] = [] {
@@ -287,6 +288,8 @@ actor FakeStopSource: StopSource {
 
     func setResponse(_ response: StopDepartures?, for stopId: String) { responses[stopId] = response }
     func setError(_ error: Error?) { self.error = error }
+    /// Fails the calls for one stop only.
+    func setError(_ error: Error?, for stopId: String) { errors[stopId] = error }
 
     /// Holds the next call for `stopId` until `release(_:)`. One call only.
     func hold(_ stopId: String) { held.insert(stopId) }
@@ -304,7 +307,7 @@ actor FakeStopSource: StopSource {
         stopIds.append(stopId)
         // Decide the answer before holding: a later setResponse must not
         // change an answer already in flight.
-        let (response, error) = (responses[stopId], self.error)
+        let (response, error) = (responses[stopId], self.error ?? errors[stopId])
         if held.remove(stopId) != nil {
             await withCheckedContinuation { waiting[stopId, default: []].append($0) }
         }

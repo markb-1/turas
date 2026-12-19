@@ -88,9 +88,10 @@ struct SavedRouteStop: Codable, Hashable, Identifiable, Sendable {
 
 /// Everything saved, stored as one JSON document under `turas.saved.v1`:
 /// `{"stops": [...], "routes": [...]}`, each in the user's order. Journeys
-/// come next as a third key: a missing key reads as empty, an entry that
-/// does not decode is skipped, and keys this build does not know are kept
-/// when it writes (`FavouritesStore`), so no version needs a migration.
+/// come next as a third key: a missing key reads as empty and an entry that
+/// does not decode is skipped. When it writes (`FavouritesStore`), keys,
+/// entries and fields this build does not know are kept, so no version
+/// needs a migration and an older build loses nothing a newer one wrote.
 struct SavedList: Codable, Equatable, Sendable {
     var stops: [SavedStop] = []
     var routes: [SavedRouteStop] = []

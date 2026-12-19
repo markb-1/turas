@@ -158,6 +158,52 @@ final class FavouritesStoreTests: XCTestCase {
         XCTAssertEqual((object["routes"] as? [Any])?.count, 1)
     }
 
+    /// An entry this build cannot read (a later build's mode) and fields it
+    /// does not know (a label, a field inside the stop) survive its writes;
+    /// a delete or a move touches only the entries it shows.
+    @MainActor
+    func testUnreadableEntriesAndUnknownFieldsSurviveAWrite() throws {
+        let document = """
+        {"stops": [{"stop": {"id": "X", "name": "Ferry pier", "lat": 53.3, "lon": -6.2}, "mode": "ferry", "memberIds": ["X"]},
+                   {"stop": {"id": "8220DB000400", "name": "College Green", "lat": 53.3441, "lon": -6.2595, "platform": "B"},
+                    "mode": "bus", "memberIds": ["8220DB000400"], "label": "Work"}]}
+        """
+        defaults.set(Data(document.utf8), forKey: FavouritesStore.savedKey)
+        let store = FavouritesStore(defaults: defaults)
+        XCTAssertEqual(store.saved.stops, [collegeGreen])
+
+        store.save(abbeyStreet)
+        func storedStops() throws -> [[String: Any]] {
+            let data = try XCTUnwrap(defaults.data(forKey: FavouritesStore.savedKey))
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try XCTUnwrap(object["stops"] as? [[String: Any]])
+        }
+        var stops = try storedStops()
+        XCTAssertEqual(stops.count, 3, "the ferry stop survives the write")
+        XCTAssertEqual(stops[0]["mode"] as? String, "ferry", "in its place")
+        XCTAssertEqual(stops[1]["label"] as? String, "Work", "an unknown field survives")
+        XCTAssertEqual((stops[1]["stop"] as? [String: Any])?["platform"] as? String, "B", "and one inside the stop")
+        XCTAssertEqual((stops[2]["stop"] as? [String: Any])?["id"] as? String, "LUAS-ABB")
+
+        store.moveStops(from: IndexSet(integer: 1), to: 0)
+        stops = try storedStops()
+        XCTAssertEqual(stops.map { ($0["stop"] as? [String: Any])?["id"] as? String }, ["X", "LUAS-ABB", "8220DB000400"])
+        XCTAssertEqual(stops[2]["label"] as? String, "Work", "a moved entry keeps its fields")
+
+        store.remove(collegeGreen)
+        stops = try storedStops()
+        XCTAssertEqual(stops.map { ($0["stop"] as? [String: Any])?["id"] as? String }, ["X", "LUAS-ABB"], "a delete takes only its entry")
+    }
+
+    @MainActor
+    func testSameRouteDirectionAndStopMatchesWhateverTheDestinations() {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(route(destinations: ["Ongar"]))
+        XCTAssertEqual(store.savedEntry(matching: route(destinations: [])), route(destinations: ["Ongar"]))
+        XCTAssertNil(store.savedEntry(matching: route(direction: 1, destinations: [])))
+        XCTAssertNil(store.savedEntry(matching: route("46A")))
+    }
+
     @MainActor
     func testUnreadableDocumentStartsEmpty() {
         defaults.set(Data("not json".utf8), forKey: FavouritesStore.savedKey)

@@ -200,6 +200,110 @@ final class SavedModelTests: XCTestCase {
         model.hide()
     }
 
+    func testAtMostFourRequestsAtOnce() async {
+        let store = FavouritesStore(defaults: defaults)
+        let ids = (0..<6).map { "S\($0)" }
+        let stops = FakeStopSource()
+        for id in ids {
+            store.save(SavedStop(StopTarget(id: id, name: id, lat: 53.34, lon: -6.26, mode: .bus)))
+            await stops.hold(id)
+        }
+        let model = makeModel(store, stops: stops)
+        model.show()
+        await waitUntil { stops.callCount == 4 }
+        await drain(stops)
+        XCTAssertEqual(stops.callCount, 4, "four in flight, the rest wait")
+
+        let first = await stops.stopIds[0]
+        await stops.release(first)
+        await waitUntil("one ends, the next starts") { stops.callCount == 5 }
+        for id in ids { await stops.release(id) }
+        await waitUntil { stops.callCount == 6 }
+        model.hide()
+    }
+
+    func testShowWithinTenSecondsOfARefreshFetchesOnlyWhatIsMissing() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(collegeGreen)
+        let stops = FakeStopSource()
+        let model = makeModel(store, stops: stops)
+        model.show()
+        await waitUntil { stops.callCount == 1 }
+        await waitUntil { self.clock.sleeperCount == 1 }
+        model.hide()
+        await waitUntil { self.clock.sleeperCount == 0 }
+
+        clock.advance(by: 5)
+        store.save(abbeyStreet) // starred elsewhere: not fetched while hidden
+        model.show()
+        await waitUntil { stops.callCount == 2 }
+        await waitUntil { self.clock.sleeperCount == 1 }
+        await drain(stops)
+        let asked = await stops.stopIds
+        XCTAssertEqual(asked, ["8220DB000400", "LUAS-ABB"], "back within 10 s: only the new stop")
+
+        clock.advance(by: 24)
+        await drain(stops)
+        XCTAssertEqual(stops.callCount, 2)
+        clock.advance(by: 1)
+        await waitUntil("the next refresh is 30 s after the last") { stops.callCount == 4 }
+        await waitUntil { self.clock.sleeperCount == 1 }
+
+        model.hide()
+        await waitUntil { self.clock.sleeperCount == 0 }
+        clock.advance(by: 10)
+        model.show()
+        await waitUntil("10 s on, showing refreshes everything") { stops.callCount == 6 }
+        model.hide()
+    }
+
+    func testOneFailingStopDoesNotMarkTheTabStaleAndItsTimesGoAfterTwoMinutes() async {
+        let store = FavouritesStore(defaults: defaults)
+        let dameStreet = SavedStop(StopTarget(SampleData.dameStreet, mode: .bus))
+        store.save(collegeGreen)
+        store.save(dameStreet)
+        let stops = FakeStopSource()
+        let model = makeModel(store, stops: stops)
+        model.show()
+        await waitUntil { model.status == .loaded }
+        await waitUntil { self.clock.sleeperCount == 1 }
+        XCTAssertFalse(model.isStale(dameStreet, now: clock.now))
+
+        await stops.setError(URLError(.badServerResponse), for: dameStreet.stop.id)
+        for tick in 1...5 {
+            clock.advance(by: 30)
+            await waitUntil { stops.callCount == 2 + 2 * tick }
+            await waitUntil { self.clock.sleeperCount == 1 }
+            await drain(stops)
+            XCTAssertEqual(model.status, .loaded, "one failing stop is not the tab failing")
+            XCTAssertEqual(model.lastUpdated, clock.now)
+            XCTAssertFalse(model.isStale(collegeGreen, now: clock.now))
+            if tick == 4 {
+                XCTAssertFalse(model.isStale(dameStreet, now: clock.now), "2 minutes old is still shown")
+            }
+        }
+        XCTAssertTrue(model.isStale(dameStreet, now: clock.now), "older than 2 minutes: its times go")
+        XCTAssertEqual(model.board(for: dameStreet)?.departures.count, 1, "kept, for when it answers again")
+        model.hide()
+    }
+
+    func testARouteWithoutAFreshAnswerGoesStale() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(route())
+        let routes = FakeFocusSource()
+        let model = makeModel(store, routes: routes)
+        XCTAssertFalse(model.isStale(route(), now: clock.now), "never answered is loading, not stale")
+        model.show()
+        await waitUntil { model.hasAnswer(for: self.route()) }
+        await waitUntil { self.clock.sleeperCount == 1 }
+        await routes.setError(URLError(.timedOut))
+        clock.advance(by: 121)
+        await waitUntil { routes.arrivalFetchCount == 2 }
+        await waitUntil { if case .failed = model.status { return true } else { return false } }
+        XCTAssertTrue(model.isStale(route(), now: clock.now))
+        model.hide()
+    }
+
     func testDistanceFromTheUser() {
         let model = makeModel(FavouritesStore(defaults: defaults))
         XCTAssertNil(model.distanceMetres(to: collegeGreen.stop))

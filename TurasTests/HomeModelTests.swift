@@ -75,6 +75,16 @@ private actor StopsSource: StaticDataSource {
     }
 }
 
+/// Serves College Green and Ongar for any route and direction, so a flip
+/// lands back on College Green.
+private actor CollegeGreenStopsSource: StaticDataSource {
+    func fetchRoutes(mode: TransportMode) async throws -> [TransitRoute] { [] }
+    func fetchStops(route: String, agency: String?, direction: Int) async throws -> [RouteStop] {
+        let green = SampleData.collegeGreen
+        return [RouteStop(id: green.id, name: green.name, lat: green.lat, lon: green.lon, seq: 1, t: 0), StopsSource.stop]
+    }
+}
+
 private actor NoPlaces: PlaceSearching {
     func searchPlaces(_ query: String) async throws -> [PlaceResult] { [] }
 }
@@ -92,6 +102,9 @@ final class HomeModelTests: XCTestCase {
     private let dameStreetStop = StopTarget(SampleData.dameStreet, mode: .bus)
     /// The user location each route focus was made with.
     private var focusUserLocations: [CLLocationCoordinate2D?] = []
+    /// What VoiceOver was told, and whether it is running.
+    private var announcements: [String] = []
+    private var voiceOverRunning = false
     private let defaultsSuite = "HomeModelTests-\(UUID().uuidString)"
     /// Saved items and the last tab, in a suite of the test's own.
     private lazy var favourites = FavouritesStore(defaults: UserDefaults(suiteName: defaultsSuite)!)
@@ -111,7 +124,10 @@ final class HomeModelTests: XCTestCase {
         let clock = clock
         let focusSource = focusSource
         let stopSource = stopSource
-        return HomeModel(nearby: nearby, search: search, stations: stations, saved: saved, location: location, clock: clock.appClock, refreshRoutes: refreshRoutes, makeFocus: { [weak self] target, centre, userLocation in
+        return HomeModel(nearby: nearby, search: search, stations: stations, saved: saved, location: location, clock: clock.appClock,
+                         announce: { [weak self] in self?.announcements.append($0) },
+                         isVoiceOverRunning: { [weak self] in self?.voiceOverRunning ?? false },
+                         refreshRoutes: refreshRoutes, makeFocus: { [weak self] target, centre, userLocation in
             self?.focusUserLocations.append(userLocation)
             return RouteFocusModel(target: target, centre: centre, userLocation: userLocation, source: focusSource,
                                    staticData: store, shapes: RouteShapeService(shapes: shapes), clock: clock.appClock, headsignLookup: [:])
@@ -1485,7 +1501,56 @@ final class HomeModelTests: XCTestCase {
         XCTAssertTrue(model.isStopSaved)
 
         model.closeStop()
-        await waitUntil("Saved fetches again on return") { self.stopSource.callCount == 3 }
+        await waitUntil("Saved polls again on return") { self.clock.sleeperCount == 1 }
+        XCTAssertEqual(stopSource.callCount, 2, "back within 10 s of its refresh: nothing new to fetch")
+        clock.advance(by: 30)
+        await waitUntil("then on its 30 s pace") { self.stopSource.callCount == 3 }
         XCTAssertEqual(nearbySource.callCount, 0, "the timeline stays paused under Saved")
+    }
+
+    func testStarIsAnnouncedAndTheNoteStaysWhileVoiceOverRuns() async {
+        let model = makeModel()
+        model.openStop(collegeGreenStop)
+        await waitUntil { model.stop?.status == .loaded }
+        await waitUntil { self.clock.sleeperCount == 1 }
+
+        model.toggleSavedStop()
+        XCTAssertEqual(announcements, ["Saved"])
+        model.undoSaveNote()
+        XCTAssertEqual(announcements, ["Saved"], "Undo says nothing more: the star's label changes")
+
+        voiceOverRunning = true
+        model.toggleSavedStop()
+        XCTAssertEqual(announcements, ["Saved", "Saved"])
+        clock.advance(by: 60) // well past the note's 4 s
+        await waitUntil { self.stopSource.callCount == 2 }
+        await waitUntil { self.clock.sleeperCount == 1 }
+        XCTAssertNotNil(model.saveNote, "the note stays while VoiceOver runs")
+        model.toggleSavedStop()
+        XCTAssertEqual(announcements.last, "Removed")
+        XCTAssertEqual(model.saveNote?.text, "Removed")
+        model.closeStop()
+        XCTAssertNil(model.saveNote, "leaving takes it away")
+    }
+
+    func testRouteStarMatchesTheSavedRunAfterFlippingBack() async throws {
+        let model = makeModel(staticSource: CollegeGreenStopsSource())
+        await loadTimeline(model)
+        model.openFocus(departure: model.nearby.departures[0]) // 39A to Ongar at College Green
+        await waitUntil { model.focus?.isLoading == false }
+        model.toggleSavedRoute()
+        XCTAssertEqual(favourites.saved.routes.map(\.destinations), [["Ongar"]])
+
+        await model.flipFocus()
+        XCTAssertFalse(model.isFocusSaved, "the other direction")
+        await model.flipFocus()
+        XCTAssertEqual(model.focus?.savedRoute?.destinations, [], "back again, every trip is listed")
+        XCTAssertTrue(model.isFocusSaved, "but the same route, direction and stop is saved: the star is filled")
+
+        model.toggleSavedRoute()
+        XCTAssertTrue(favourites.saved.routes.isEmpty, "tapping it removes the saved run, not adds another")
+        XCTAssertEqual(model.saveNote?.text, "Removed")
+        model.undoSaveNote()
+        XCTAssertEqual(favourites.saved.routes.map(\.destinations), [["Ongar"]], "Undo puts back the run that was saved")
     }
 }
