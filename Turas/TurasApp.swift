@@ -142,7 +142,7 @@ final class AppDependencies {
         let nearby = NearbyModel(source: serverService, clock: clock)
         let search = SearchModel(source: serverService, places: placeSearch)
         let stations = StationStore(source: serverService)
-        let saved = SavedModel(store: favourites, stops: serverService, routes: serverService, clock: clock)
+        let saved = SavedModel(store: favourites, stops: serverService, routes: serverService, rides: serverService, clock: clock)
         let serverService = serverService
         let staticData = staticData
         let routeShapeService = routeShapeService

@@ -83,7 +83,7 @@ final class ComponentRenderTests: XCTestCase {
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaceSearch(), clock: clock.appClock)
         let store = StaticDataStore(source: EmptyStaticSource(), bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
         let favourites = FavouritesStore(defaults: UserDefaults(suiteName: "ComponentRenderTests-\(UUID().uuidString)")!)
-        let saved = SavedModel(store: favourites, stops: FakeStopSource(), routes: FakeFocusSource(), clock: clock.appClock)
+        let saved = SavedModel(store: favourites, stops: FakeStopSource(), routes: FakeFocusSource(), rides: FakeRideSource(), clock: clock.appClock)
         let model = HomeModel(nearby: nearby, search: search, stations: StationStore(source: FakeStationSource()), saved: saved, location: RenderLocation(), makeFocus: { target, centre, userLocation in
             RouteFocusModel(target: target, centre: centre, userLocation: userLocation, source: FakeFocusSource(),
                             staticData: store, shapes: RouteShapeService(shapes: [:]), clock: clock.appClock, headsignLookup: [:])

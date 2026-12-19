@@ -31,8 +31,9 @@ final class SavedModelTests: XCTestCase {
                     isLive: source == .live, isCancelled: cancelled, reportedSource: source)
     }
 
-    private func makeModel(_ store: FavouritesStore, stops: FakeStopSource = FakeStopSource(), routes: FakeFocusSource = FakeFocusSource()) -> SavedModel {
-        SavedModel(store: store, stops: stops, routes: routes, clock: clock.appClock)
+    private func makeModel(_ store: FavouritesStore, stops: FakeStopSource = FakeStopSource(), routes: FakeFocusSource = FakeFocusSource(),
+                           rides: FakeRideSource = FakeRideSource()) -> SavedModel {
+        SavedModel(store: store, stops: stops, routes: routes, rides: rides, clock: clock.appClock)
     }
 
     private func drain(_ source: FakeStopSource) async {
@@ -347,5 +348,153 @@ final class SavedModelTests: XCTestCase {
         let all = route("14", destinations: []).target
         XCTAssertEqual(all.headsign, "Ongar")
         XCTAssertEqual(all.narrowedTo, [], "saved listing every trip: the headsign does not narrow it")
+    }
+}
+
+// MARK: - Journeys
+
+@MainActor
+final class SavedJourneyTests: XCTestCase {
+    private let clock = ManualClock()
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+    private typealias S = JourneySamples
+
+    override func setUpWithError() throws {
+        suiteName = "SavedJourneyTests-\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    }
+
+    override func tearDownWithError() throws {
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    private func makeModel(_ store: FavouritesStore, rides: FakeRideSource) -> SavedModel {
+        SavedModel(store: store, stops: FakeStopSource(), routes: FakeFocusSource(), rides: rides, clock: clock.appClock)
+    }
+
+    private func scripted() async -> FakeRideSource {
+        let rides = FakeRideSource()
+        let now = clock.now
+        await rides.setResponse(S.response(S.fourteen, [S.ride("14a", departIn: 6, arriveIn: 11, now: now)]),
+                                route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        await rides.setResponse(S.response(S.greenFromDundrum, [
+            S.ride("Ga", departIn: 12, arriveIn: 27, now: now, arriveSource: .timetable, basis: .runTime),
+            S.ride("Gb", departIn: 19, arriveIn: 34, now: now, arriveSource: .timetable, basis: .runTime),
+        ]), route: "Green", from: S.dundrum.id, to: S.stephensGreen.id)
+        await rides.setResponse(S.response(S.oneSixteen, [], next: now.addingTimeInterval(36 * 3600)),
+                                route: "116", from: S.ballinteer.id, to: S.balallyBus.id)
+        return rides
+    }
+
+    func testShowFetchesEachLegAndPlansTheWays() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        let model = makeModel(store, rides: rides)
+        model.show()
+        await waitUntil { model.lastUpdated != nil }
+
+        let asked = await rides.queries
+        XCTAssertEqual(Set(asked), ["14|8250DB002859|8250DB002825", "Green|8250GA00286|8220GA00282",
+                                    "116|8250DB002859|8250DB004950", "Green|8250GA00288|8220GA00282"])
+        let plan = model.plan(S.toStephensGreen, now: clock.now)
+        XCTAssertEqual(plan.ways.map(\.wayId), ["A", "B"])
+        XCTAssertEqual(plan.ways[0].connections.first?.rides.map(\.tripId), ["14a", "Gb"], "ready 13 min on: misses the 12")
+        XCTAssertEqual(plan.ways[0].connections.first?.leaveBy, clock.now.addingTimeInterval(3 * 60), "the saved 3 min walk")
+        XCTAssertEqual(plan.ways[1].empty, .noRides(leg: 0, next: clock.now.addingTimeInterval(36 * 3600)))
+        XCTAssertEqual(plan.best?.wayId, "A")
+        model.hide()
+    }
+
+    func testTwoWaysSharingALegAskOnce() async {
+        let store = FavouritesStore(defaults: defaults)
+        let shared = Journey.Way(id: "C", legs: [S.fourteen, S.greenFromDundrum], walks: [60])
+        store.save(Journey(id: "J", name: "Twice", ways: [S.viaDundrum, shared]))
+        let rides = await scripted()
+        let model = makeModel(store, rides: rides)
+        model.show()
+        await waitUntil { model.lastUpdated != nil }
+        XCTAssertEqual(rides.callCount, 2)
+        model.hide()
+    }
+
+    func testALegTheServerNoLongerKnowsIsGoneAndNotAskedAgain() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        await rides.setError(TurasServerError.httpError(statusCode: 404), route: "116", from: S.ballinteer.id, to: S.balallyBus.id)
+        let model = makeModel(store, rides: rides)
+        model.show()
+        await waitUntil { model.lastUpdated != nil }
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now).ways[1].empty, .notServed(leg: 0))
+        XCTAssertEqual(model.status, .loaded, "a gone leg is an answer")
+
+        await waitUntil { self.clock.sleeperCount == 1 }
+        clock.advance(by: 30)
+        await waitUntil { rides.callCount == 7 }
+        let asked = await rides.queries
+        XCTAssertEqual(asked.filter { $0.hasPrefix("116|") }.count, 1, "not asked again")
+        model.hide()
+    }
+
+    func testTheWalkToTheStartFollowsTheUserWithin2Km() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        let model = makeModel(store, rides: rides)
+        model.show()
+        await waitUntil { model.lastUpdated != nil }
+
+        // 300 m north of Ballinteer Pk: a 5 min walk instead of the saved 3.
+        model.userLocation = .init(latitude: S.ballinteer.lat + 300 / 111_195, longitude: S.ballinteer.lon)
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now).ways[0].connections.first?.leaveBy, clock.now.addingTimeInterval(60))
+        model.userLocation = .init(latitude: 53.3441, longitude: -6.2595) // College Green, 8 km away
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now).ways[0].connections.first?.leaveBy, clock.now.addingTimeInterval(3 * 60))
+        model.hide()
+    }
+
+    func testATightChangeStaysTightFromTickToTick() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = FakeRideSource()
+        let now = clock.now
+        // Arrives in 13 min (live: 6 min need), ready at 15, the tram 4:20 after.
+        await rides.setResponse(S.response(S.fourteen, [S.ride("14a", departIn: 8, arriveIn: 13, now: now)]),
+                                route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        await rides.setResponse(S.response(S.greenFromDundrum, [S.ride("Ga", departIn: 19 + 20.0 / 60, arriveIn: 34, now: now)]),
+                                route: "Green", from: S.dundrum.id, to: S.stephensGreen.id)
+        let model = makeModel(store, rides: rides)
+        model.show()
+        await waitUntil { model.lastUpdated != nil }
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: now).ways[0].connections.first?.changes.first?.verdict, .tight)
+
+        // 2 min on the arrival is 11 min off (4 min need): 4:20 clears it, but
+        // not by 30 s, so it stays tight; judged afresh it would not be.
+        let later = now.addingTimeInterval(120)
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: later).ways[0].connections.first?.changes.first?.verdict, .tight)
+        let fresh = makeModel(store, rides: rides)
+        await fresh.refresh()
+        XCTAssertEqual(fresh.plan(S.toStephensGreen, now: later).ways[0].connections.first?.changes.first?.verdict, .enough)
+        model.hide()
+    }
+
+    func testAJourneyGoesStaleWhenALegHasNotAnsweredFor2Minutes() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        let model = makeModel(store, rides: rides)
+        model.show()
+        await waitUntil { model.lastUpdated != nil }
+        XCTAssertFalse(model.isStale(S.toStephensGreen, now: clock.now))
+        await rides.setError(URLError(.notConnectedToInternet))
+        for _ in 0..<4 {
+            await waitUntil { self.clock.sleeperCount == 1 }
+            clock.advance(by: 30)
+        }
+        await waitUntil { rides.callCount >= 20 }
+        XCTAssertTrue(model.isStale(S.toStephensGreen, now: clock.now.addingTimeInterval(1)))
+        XCTAssertNil(model.plan(S.toStephensGreen, now: clock.now.addingTimeInterval(1)).best, "times only, no verdicts")
+        model.hide()
     }
 }

@@ -119,7 +119,7 @@ final class HomeModelTests: XCTestCase {
         let nearby = NearbyModel(source: nearbySource, clock: clock.appClock)
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaces(), clock: clock.appClock)
         let stations = StationStore(source: stationSource)
-        let saved = SavedModel(store: favourites, stops: stopSource, routes: focusSource, clock: clock.appClock)
+        let saved = SavedModel(store: favourites, stops: stopSource, routes: focusSource, rides: FakeRideSource(), clock: clock.appClock)
         let store = StaticDataStore(source: staticSource, bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
         let clock = clock
         let focusSource = focusSource

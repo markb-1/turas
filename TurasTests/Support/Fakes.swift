@@ -352,3 +352,33 @@ final class AtomicInt: @unchecked Sendable {
         set { lock.withLock { stored = newValue } }
     }
 }
+
+/// A scripted RideSource: an answer per leg, keyed "route|from|to", else an
+/// empty served leg; or the scripted error. Records each query in order.
+actor FakeRideSource: RideSource {
+    private var responses: [String: RidesResponse] = [:]
+    private var errors: [String: Error] = [:]
+    private var error: Error?
+    private(set) var queries: [String] = [] {
+        didSet { callCountBox.value = queries.count }
+    }
+    /// `queries.count`, readable without awaiting.
+    nonisolated var callCount: Int { callCountBox.value }
+    private nonisolated let callCountBox = AtomicInt()
+
+    static func key(route: String, from: String, to: String) -> String { "\(route)|\(from)|\(to)" }
+
+    func setResponse(_ response: RidesResponse, route: String, from: String, to: String) {
+        responses[Self.key(route: route, from: from, to: to)] = response
+    }
+
+    func setError(_ error: Error?) { self.error = error }
+    func setError(_ error: Error?, route: String, from: String, to: String) { errors[Self.key(route: route, from: from, to: to)] = error }
+
+    func fetchRides(route: RouteRef, direction: Int, from: String, to: String) async throws -> RidesResponse {
+        let key = Self.key(route: route.name, from: from, to: to)
+        queries.append(key)
+        if let error = error ?? errors[key] { throw error }
+        return responses[key] ?? RidesResponse(from: RideStop(id: from, name: from), to: RideStop(id: to, name: to), mode: .bus, rides: [])
+    }
+}
