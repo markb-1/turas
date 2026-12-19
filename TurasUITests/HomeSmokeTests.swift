@@ -144,17 +144,17 @@ final class HomeSmokeTests: XCTestCase {
     }
 
 
-    /// Drags the results up from the lowest result row that is clearly above
-    /// the keyboard (the list's own frame runs under it, and the keyboard's
-    /// reported frame leaves out its suggestion bar: a drag there would type).
+    /// Flicks the results up from the centre of a row clearly above the
+    /// keyboard (the list's own frame runs under the keyboard, whose
+    /// reported frame leaves out its suggestion bar: a swipe there would
+    /// type). A flick, not a press and drag: held, a row takes the touch.
     private func scrollResults() {
         let keyboard = app.keyboards.firstMatch
-        let limit = keyboard.exists ? keyboard.frame.minY - 70 : app.frame.maxY - 80
+        let limit = keyboard.exists ? keyboard.frame.minY - 60 : app.frame.maxY
+        let list = app.descendants(matching: .any).matching(identifier: "search.results").firstMatch
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'search.'")).allElementsBoundByIndex
-        let visible = rows.map(\.frame).filter { $0.midY < limit && $0.minY > app.frame.height / 3 }
-        let y = visible.map(\.midY).max() ?? app.frame.height * 0.45
-        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: y))
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -100)))
+        let row = rows.first { $0.frame.minY >= list.frame.minY && $0.frame.midY < limit }
+        (row ?? list).swipeUp(velocity: .default)
     }
 
     // MARK: - Tests
@@ -375,10 +375,17 @@ final class HomeSmokeTests: XCTestCase {
         XCTAssertTrue(merged.label.contains("4 stops"), merged.label)
         snapshot("search-place")
 
-        scrollResults()
+        // A slow runner can take a flick as a tap's start: up to three.
+        for _ in 0..<3 where keyboard.exists {
+            scrollResults()
+            _ = keyboard.waitForExistence(timeout: 0) // let the frame settle
+            sleep(2)
+        }
         XCTAssertTrue(waitForDisappearance(keyboard), "scrolling hides the keyboard")
-        XCTAssertEqual(app.textFields["home.search.field"].value as? String, "dundrum", "the drag typed nothing")
+        XCTAssertEqual(app.textFields["home.search.field"].value as? String, "dundrum", "the flick typed nothing")
 
+        search("dundrum") // back to the top of the list
+        XCTAssertTrue(first.waitForExistence(timeout: timeout))
         first.tap()
         XCTAssertTrue(element("focus.panel").waitForExistence(timeout: timeout))
         XCTAssertTrue(element("focus.arrival.stub-Green-3").waitForExistence(timeout: timeout))

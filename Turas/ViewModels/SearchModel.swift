@@ -32,7 +32,7 @@ final class SearchModel: ObservableObject {
     nonisolated static let routeOrder: [Section] = [.routes, .routesThere, .stops, .places]
 
     static let debounce: Duration = .milliseconds(250)
-    static let groupLimit = 8
+    nonisolated static let groupLimit = 8
     /// The longest query the server accepts.
     static let maxQueryLength = 64
 
