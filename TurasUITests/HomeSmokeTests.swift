@@ -350,6 +350,46 @@ final class HomeSmokeTests: XCTestCase {
         snapshot("stop-ax")
     }
 
+    /// The location prompt keeps both buttons on screen and tappable, with
+    /// no scrolling, from the default text size to the largest; where its
+    /// words do not fit they scroll above the buttons. Asks iOS to
+    /// forget the app's location answer first, so the prompt shows, and
+    /// grants it after, as the other tests expect.
+    func testLocationPromptButtonsAreReachableAtEveryTextSize() {
+        let sizes = ["L", "AccessibilityM", "AccessibilityXXXL"]
+        for size in sizes {
+            app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"]
+            app.resetAuthorizationStatus(for: .location)
+            app.launch()
+            let allow = app.buttons["home.priming.allow"]
+            let notNow = app.buttons["home.priming.notNow"]
+            XCTAssertTrue(allow.waitForExistence(timeout: timeout), "the prompt shows at \(size)")
+            snapshot("priming-\(size)")
+            let screen = app.windows.firstMatch.frame
+            for button in [allow, notNow] {
+                XCTAssertTrue(button.isHittable, "\(button.identifier) can be tapped at \(size)")
+                XCTAssertTrue(screen.contains(button.frame), "\(button.identifier) at \(button.frame) is on the screen \(screen) at \(size)")
+            }
+            // Whole, or (when it scrolls) its last line can be brought into view.
+            let text = element("home.priming.text")
+            let words = element("home.priming.words")
+            if words.exists {
+                for _ in 0..<3 where text.frame.maxY > words.frame.maxY + 1 {
+                    words.swipeUp()
+                }
+                XCTAssertLessThanOrEqual(text.frame.maxY, words.frame.maxY + 1, "the explanation scrolls into view at \(size)")
+            } else {
+                XCTAssertTrue(screen.contains(text.frame), "the explanation is on the screen at \(size)")
+            }
+            XCTAssertTrue(allow.isHittable && notNow.isHittable, "the buttons stay put while it scrolls")
+            if size == sizes.last {
+                snapshot("priming-\(size)-scrolled")
+                grantLocationIfAsked()
+            }
+            app.terminate()
+        }
+    }
+
     /// A place: the routes that go there come first, two of them above the
     /// keyboard, the routes that only end there are gone, the same-named
     /// stops are one row; scrolling hides the keyboard; a route there opens
