@@ -128,7 +128,8 @@ or `.focus(RouteFocusTarget)`.
 - Luas and train pins come from `StationStore` (`/stations`, fetched on the first selection of
   the mode and kept for the session). While it loads or after it fails, `/nearby`'s stops are
   the pins and the next selection of the mode fetches again. Bus never asks for stations.
-- Location: not determined shows the `PrimingCard` ("Allow location" / "Not now");
+- Location: not determined shows the `PrimingCard` ("Allow location" / "Not now"; at
+  the largest text sizes its words scroll above the buttons, which stay on screen);
   denied, restricted or "Not now" centres on O'Connell Bridge with "Showing city
   centre"; revoked while running keeps the map ("Location is off"). Returning to the
   foreground with authorisation asks for a fresh fix; the stop view's distance (which

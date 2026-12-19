@@ -176,8 +176,12 @@ struct HomeView: View {
     @ViewBuilder
     private var timelinePanel: some View {
         if model.showsPrimingCard {
+            // First call on the panel's height: at the largest text sizes
+            // the card takes what the tabs leave, and the timeline waits
+            // for the answer.
             PrimingCard(onAllow: model.allowLocation, onNotNow: model.notNow)
                 .padding(.horizontal, Theme.gutter)
+                .layoutPriority(1)
         }
         if let note = model.locationNote {
             StatusBanner(kind: .info, message: note)
