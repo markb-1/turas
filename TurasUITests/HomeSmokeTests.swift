@@ -143,6 +143,20 @@ final class HomeSmokeTests: XCTestCase {
         field.typeText(text)
     }
 
+
+    /// Drags the results up from the lowest result row that is clearly above
+    /// the keyboard (the list's own frame runs under it, and the keyboard's
+    /// reported frame leaves out its suggestion bar: a drag there would type).
+    private func scrollResults() {
+        let keyboard = app.keyboards.firstMatch
+        let limit = keyboard.exists ? keyboard.frame.minY - 70 : app.frame.maxY - 80
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'search.'")).allElementsBoundByIndex
+        let visible = rows.map(\.frame).filter { $0.midY < limit && $0.minY > app.frame.height / 3 }
+        let y = visible.map(\.midY).max() ?? app.frame.height * 0.45
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: y))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -100)))
+    }
+
     // MARK: - Tests
 
     func testTimelineSearchFocusAndBack() {
@@ -334,6 +348,64 @@ final class HomeSmokeTests: XCTestCase {
         XCTAssertTrue(element("stop.panel").waitForExistence(timeout: timeout))
         _ = waitForStopAnswer("the stop view lists departures")
         snapshot("stop-ax")
+    }
+
+    /// A place: the routes that go there come first, two of them above the
+    /// keyboard, the routes that only end there are gone, the same-named
+    /// stops are one row; scrolling hides the keyboard; a route there opens
+    /// its screen at its stop, listing only the trips that get there; the
+    /// merged stop's view has every member's rows. A route number puts the
+    /// route first. Stub only: the live answers change.
+    func testPlaceSearchListsTheRoutesThatGoThere() throws {
+        try XCTSkipIf(live, "needs the stub's routes to Dundrum")
+        app.launch()
+        grantLocationIfAsked()
+        _ = firstRow()
+
+        search("dundrum")
+        let first = element("search.routeThere.10000|Green|0")
+        XCTAssertTrue(first.waitForExistence(timeout: timeout))
+        XCTAssertTrue(first.label.hasPrefix("Route Green to Brides Glen, from Trinity, "), first.label)
+        let second = element("search.routeThere.1|14|0")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertLessThan(second.frame.maxY, keyboard.frame.minY, "two results show above the keyboard")
+        XCTAssertFalse(matching(prefix: "search.route.").firstMatch.exists, "no two-ended rows when the routes there say it")
+        let merged = element("search.stop.8250DB006041")
+        XCTAssertTrue(merged.label.contains("4 stops"), merged.label)
+        snapshot("search-place")
+
+        scrollResults()
+        XCTAssertTrue(waitForDisappearance(keyboard), "scrolling hides the keyboard")
+        XCTAssertEqual(app.textFields["home.search.field"].value as? String, "dundrum", "the drag typed nothing")
+
+        first.tap()
+        XCTAssertTrue(element("focus.panel").waitForExistence(timeout: timeout))
+        XCTAssertTrue(element("focus.arrival.stub-Green-3").waitForExistence(timeout: timeout))
+        XCTAssertFalse(element("focus.arrival.stub-Green-2").exists, "the tram to St. Stephen's Green stops short of Dundrum")
+        XCTAssertTrue(element("focus.arrival.stub-Green-8").exists, "Sandyford is past it")
+        snapshot("focus-route-there")
+        app.buttons["focus.back"].tap()
+        _ = firstRow()
+
+        search("malahide")
+        element("search.routeThere.IR|DART|0").tap()
+        XCTAssertTrue(element("focus.arrival.stub-DART-9").waitForExistence(timeout: timeout))
+        XCTAssertFalse(element("focus.arrival.stub-DART-5").exists, "Howth trains do not go to Malahide")
+        app.buttons["focus.back"].tap()
+
+        search("dundrum")
+        element("search.stop.8250DB006041").tap()
+        XCTAssertTrue(stopRows.firstMatch.waitForExistence(timeout: timeout))
+        XCTAssertEqual(stopRows.count, 4, "every member's rows on one board")
+        XCTAssertTrue(element("stop.caption").label.hasPrefix("4 stops"), element("stop.caption").label)
+        snapshot("stop-merged")
+
+        search("39A")
+        let route = firstMatch(prefix: "search.route.1|39A")
+        XCTAssertTrue(element("search.header.routes").exists)
+        XCTAssertFalse(element("search.header.routesThere").exists)
+        XCTAssertTrue(route.isHittable)
     }
 
     /// A route that runs inbound only (118, 77X, 126B, ...) opens in the
