@@ -167,6 +167,24 @@ final class FormattingTests: XCTestCase {
                        "46A, destination unknown, from College Green, 90 metres. Cancelled, 2 minutes.")
     }
 
+    func testSavedRowLabels() {
+        func row(_ route: String, _ headsign: String?, minutes: Int, source: DepartureSource = .live, cancelled: Bool = false) -> NearbyDeparture {
+            NearbyDeparture(route: route, agencyId: "1", direction: 0, headsign: headsign, stopId: "S", distanceM: 0,
+                            times: [DepartureTime(tripId: "t", at: now.addingTimeInterval(TimeInterval(minutes * 60)), delay: 0, source: source, cancelled: cancelled)])
+        }
+        XCTAssertEqual(AccessibilityText.departure(row("39A", "Ongar", minutes: 2), stopName: "College Green", now: now, showsDistance: false),
+                       "39A to Ongar from College Green. Live, 2 minutes.", "no location: no distance")
+        XCTAssertEqual(
+            AccessibilityText.savedStop(name: "College Green", caption: "Stop 400 · 120 m",
+                                        departures: [row("39A", "Ongar", minutes: 2), row("46A", nil, minutes: 8, source: .timetable),
+                                                     row("rail", "Westport", minutes: 1, cancelled: true)],
+                                        status: nil, now: now),
+            "College Green, Stop 400 · 120 m. 39A to Ongar, live, 2 minutes. 46A, scheduled, 8 minutes. Train to Westport, cancelled, 1 minute."
+        )
+        XCTAssertEqual(AccessibilityText.savedStop(name: "Abbey Street", caption: nil, departures: [], status: "Loading", now: now),
+                       "Abbey Street. Loading.")
+    }
+
     func testDistanceAndWalkText() {
         XCTAssertEqual(DepartureFormatting.distanceText(metres: 90), "90 m")
         XCTAssertEqual(DepartureFormatting.distanceText(metres: 999), "999 m")

@@ -12,6 +12,11 @@ struct DepartureCard: View {
     let now: Date
     /// The panel the card is in, for UI tests: "timeline.row" or "stop.row".
     var identifierPrefix = "timeline.row"
+    /// False when the distance is not known (a saved route, no location).
+    var showsDistance = true
+    /// Said in place of the times when there are none (a saved route
+    /// loading, or with nothing coming).
+    var emptyText: String? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -20,14 +25,14 @@ struct DepartureCard: View {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     header
-                    TimeStack(times: departure.times, now: now, alignment: .leading)
+                    times(alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
                 HStack(alignment: .center, spacing: 12) {
                     header
                     Spacer(minLength: 8)
-                    TimeStack(times: departure.times, now: now)
+                    times(alignment: .trailing)
                 }
             }
         }
@@ -36,10 +41,28 @@ struct DepartureCard: View {
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(AccessibilityText.departure(departure, stopName: stopName, now: now))
+        .accessibilityLabel(accessibilityLabel)
         .accessibilityHint("Shows this route on the map with its next times")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("\(identifierPrefix).\(departure.id)")
+    }
+
+    private var accessibilityLabel: String {
+        let label = AccessibilityText.departure(departure, stopName: stopName, now: now, showsDistance: showsDistance)
+        guard departure.times.isEmpty, let emptyText else { return label }
+        return label.replacingOccurrences(of: "No times.", with: "\(emptyText).")
+    }
+
+    @ViewBuilder
+    private func times(alignment: HorizontalAlignment) -> some View {
+        if departure.times.isEmpty, let emptyText {
+            Text(emptyText)
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+                .multilineTextAlignment(alignment == .leading ? .leading : .trailing)
+        } else {
+            TimeStack(times: departure.times, now: now, alignment: alignment)
+        }
     }
 
     private var header: some View {
@@ -50,7 +73,7 @@ struct DepartureCard: View {
                     .font(.body)
                     .foregroundStyle(Theme.ink)
                 if let stopName {
-                    Text("\(stopName) · \(DepartureFormatting.distanceText(metres: departure.distanceM))")
+                    Text(showsDistance ? "\(stopName) · \(DepartureFormatting.distanceText(metres: departure.distanceM))" : stopName)
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }

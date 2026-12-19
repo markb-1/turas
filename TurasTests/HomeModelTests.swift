@@ -92,17 +92,26 @@ final class HomeModelTests: XCTestCase {
     private let dameStreetStop = StopTarget(SampleData.dameStreet, mode: .bus)
     /// The user location each route focus was made with.
     private var focusUserLocations: [CLLocationCoordinate2D?] = []
+    private let defaultsSuite = "HomeModelTests-\(UUID().uuidString)"
+    /// Saved items and the last tab, in a suite of the test's own.
+    private lazy var favourites = FavouritesStore(defaults: UserDefaults(suiteName: defaultsSuite)!)
+
+    override func tearDown() {
+        UserDefaults().removePersistentDomain(forName: defaultsSuite)
+        super.tearDown()
+    }
 
     private func makeModel(refreshRoutes: HomeModel.RouteRefresh? = nil, staticSource: StaticDataSource = EmptyStaticSource(),
                            shapes: [String: [RouteShape]] = [:]) -> HomeModel {
         let nearby = NearbyModel(source: nearbySource, clock: clock.appClock)
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaces(), clock: clock.appClock)
         let stations = StationStore(source: stationSource)
+        let saved = SavedModel(store: favourites, stops: stopSource, routes: focusSource, clock: clock.appClock)
         let store = StaticDataStore(source: staticSource, bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
         let clock = clock
         let focusSource = focusSource
         let stopSource = stopSource
-        return HomeModel(nearby: nearby, search: search, stations: stations, location: location, refreshRoutes: refreshRoutes, makeFocus: { [weak self] target, centre, userLocation in
+        return HomeModel(nearby: nearby, search: search, stations: stations, saved: saved, location: location, clock: clock.appClock, refreshRoutes: refreshRoutes, makeFocus: { [weak self] target, centre, userLocation in
             self?.focusUserLocations.append(userLocation)
             return RouteFocusModel(target: target, centre: centre, userLocation: userLocation, source: focusSource,
                                    staticData: store, shapes: RouteShapeService(shapes: shapes), clock: clock.appClock, headsignLookup: [:])
@@ -1322,5 +1331,156 @@ final class HomeModelTests: XCTestCase {
         model.closeStop()
         XCTAssertEqual(model.mapPins.map(\.id), ids)
         XCTAssertFalse(model.mapPins.contains { $0.isHighlighted })
+    }
+
+    // MARK: - Saved tab
+
+    func testSavedTabPausesTheTimelineShowsSavedPinsAndIsRemembered() async {
+        favourites.save(SavedStop(dameStreetStop))
+        let model = makeModel()
+        model.onAppear()
+        await loadTimeline(model)
+        XCTAssertEqual(model.tab, .bus)
+        XCTAssertTrue(model.showsCentreMarker)
+        XCTAssertEqual(model.mapPins.map(\.isSaved), [false, true], "Dame Street's pin carries a star")
+
+        model.selectTab(.saved)
+        XCTAssertEqual(favourites.lastTab, .saved)
+        XCTAssertFalse(model.showsCentreMarker, "no marker or circle on Saved")
+        XCTAssertEqual(model.mapPins.map(\.id), [dameStreetStop.id], "the saved stops are the pins")
+        XCTAssertTrue(model.mapPins[0].isSaved)
+        await waitUntil("Saved fetches its stop") { self.stopSource.callCount == 1 }
+        await waitUntil { self.clock.sleeperCount == 1 }
+        clock.advance(by: 30)
+        await waitUntil { self.stopSource.callCount == 2 }
+        XCTAssertEqual(nearbySource.callCount, 1, "the timeline waits")
+
+        // The map moves on Saved; the timeline fetches there when Bus comes back.
+        let elsewhere = CLLocationCoordinate2D(latitude: 53.35, longitude: -6.27)
+        model.mapCameraSettled(centre: elsewhere)
+        await waitUntil { self.clock.sleeperCount == 1 }
+        clock.advance(by: 1)
+        XCTAssertEqual(nearbySource.callCount, 1)
+        model.selectTab(.bus)
+        await waitUntil { self.nearbySource.callCount == 2 }
+        let call = await nearbySource.calls.last
+        XCTAssertEqual(call?.lat ?? 0, elsewhere.latitude, accuracy: 1e-9)
+        XCTAssertTrue(model.showsCentreMarker)
+        XCTAssertEqual(favourites.lastTab, .bus)
+        let stopCalls = stopSource.callCount
+        await waitUntil { self.clock.sleeperCount == 1 }
+        clock.advance(by: 30)
+        await waitUntil { self.nearbySource.callCount == 3 }
+        XCTAssertEqual(stopSource.callCount, stopCalls, "Saved stops polling off its tab")
+    }
+
+    func testLaunchOnTheLastTab() async {
+        favourites.lastTab = .saved
+        let saved = makeModel()
+        XCTAssertEqual(saved.tab, .saved)
+        XCTAssertEqual(saved.mode, .bus)
+        saved.onAppear()
+        saved.mapCameraSettled(centre: collegeGreen)
+        clock.advance(by: 1)
+        await waitUntil { self.clock.sleeperCount == 1 } // Saved's loop; nothing saved
+        XCTAssertEqual(nearbySource.callCount, 0, "the timeline does not fetch under Saved")
+        saved.selectTab(.bus)
+        await waitUntil("the timeline fetches where the map settled") { self.nearbySource.callCount == 1 }
+
+        favourites.lastTab = .luas
+        let luas = makeModel()
+        XCTAssertEqual(luas.tab, .luas)
+        XCTAssertEqual(luas.mode, .luas)
+        XCTAssertEqual(luas.nearby.mode, .luas)
+        XCTAssertEqual(luas.search.mode, .luas)
+    }
+
+    func testStopViewStarSavesWithUndo() async {
+        let model = makeModel()
+        model.openStop(collegeGreenStop)
+        await waitUntil { model.stop?.status == .loaded }
+        XCTAssertFalse(model.isStopSaved)
+
+        model.toggleSavedStop()
+        XCTAssertTrue(model.isStopSaved)
+        XCTAssertEqual(model.saveNote, HomeModel.SaveNote(item: .stop, isSaved: true))
+        XCTAssertEqual(model.saveNote?.text, "Saved")
+        XCTAssertEqual(favourites.saved.stops.map(\.stop.name), ["College Green"])
+        model.undoSaveNote()
+        XCTAssertFalse(model.isStopSaved)
+        XCTAssertNil(model.saveNote)
+
+        model.toggleSavedStop()
+        await waitUntil { self.clock.sleeperCount == 2 } // the stop's loop and the note
+        clock.advance(by: 4)
+        await waitUntil("the note goes after 4 s") { model.saveNote == nil }
+        XCTAssertTrue(model.isStopSaved, "and the stop stays saved")
+
+        favourites.save(SavedStop(dameStreetStop))
+        model.toggleSavedStop()
+        XCTAssertEqual(model.saveNote?.text, "Removed")
+        XCTAssertFalse(model.isStopSaved)
+        model.undoSaveNote()
+        XCTAssertEqual(favourites.saved.stops.map(\.stop.id), [collegeGreenStop.id, dameStreetStop.id], "Undo puts it back where it was")
+
+        model.toggleSavedStop()
+        XCTAssertNotNil(model.saveNote)
+        model.closeStop()
+        XCTAssertNil(model.saveNote, "leaving the stop view takes the note away")
+    }
+
+    func testRouteFocusStarSavesTheRowsRunAndOpensAsSaved() async throws {
+        let model = makeModel(staticSource: StopsSource()) // after ⇄, the stop is the list's
+        await loadTimeline(model)
+        model.openFocus(departure: model.nearby.departures[0]) // 39A to Ongar at College Green
+        await waitUntil { model.focus?.isLoading == false }
+        XCTAssertFalse(model.isFocusSaved)
+
+        model.toggleSavedRoute()
+        XCTAssertTrue(model.isFocusSaved)
+        XCTAssertEqual(model.saveNote, HomeModel.SaveNote(item: .route, isSaved: true))
+        let saved = try XCTUnwrap(favourites.saved.routes.first)
+        XCTAssertEqual(saved.route, RouteRef(name: "39A", agencyId: "1"))
+        XCTAssertEqual(saved.direction, 0)
+        XCTAssertEqual(saved.stop.id, SampleData.collegeGreen.id)
+        XCTAssertEqual(saved.destinations, ["Ongar"], "the row's run")
+        XCTAssertEqual(saved.headsign, "Ongar")
+
+        await model.flipFocus()
+        XCTAssertFalse(model.isFocusSaved, "the other direction is not saved")
+        XCTAssertEqual(model.focus?.savedRoute?.destinations, [], "after ⇄ every trip is listed")
+        XCTAssertEqual(model.focus?.savedRoute?.stop.id, StopsSource.stop.id)
+        model.closeFocus()
+
+        // From the Saved tab: focus as saved, and back returns to Saved.
+        model.selectTab(.saved)
+        await waitUntil { self.focusSource.arrivalFetchCount >= 1 }
+        model.openSavedRoute(saved)
+        guard case .focus(let target) = model.screen else { return XCTFail("expected route focus") }
+        XCTAssertEqual(target.narrowedTo, ["Ongar"])
+        await waitUntil { model.focus?.isLoading == false }
+        XCTAssertTrue(model.isFocusSaved)
+        model.closeFocus()
+        XCTAssertEqual(model.screen, .timeline)
+        XCTAssertEqual(model.tab, .saved)
+    }
+
+    func testOpeningASavedStopPausesSavedAndBackResumesIt() async {
+        favourites.save(SavedStop(dameStreetStop))
+        favourites.lastTab = .saved
+        let model = makeModel()
+        model.onAppear()
+        await waitUntil { self.stopSource.callCount == 1 }
+        await waitUntil { self.clock.sleeperCount == 1 }
+
+        model.openSavedStop(favourites.saved.stops[0])
+        XCTAssertEqual(model.screen, .stop(dameStreetStop))
+        await waitUntil("the stop view's own fetch") { self.stopSource.callCount == 2 }
+        await waitUntil("only the stop view polls") { self.clock.sleeperCount == 1 }
+        XCTAssertTrue(model.isStopSaved)
+
+        model.closeStop()
+        await waitUntil("Saved fetches again on return") { self.stopSource.callCount == 3 }
+        XCTAssertEqual(nearbySource.callCount, 0, "the timeline stays paused under Saved")
     }
 }

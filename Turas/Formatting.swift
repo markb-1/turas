@@ -227,12 +227,16 @@ enum AccessibilityText {
     /// metres. Live, 2 minutes, then 14 and 27 minutes." A late first time
     /// adds "…, 2 minutes, 3 minutes late, then …". Without a stop
     /// name (the stop view's rows): "39A to Ongar. Live, 2 minutes, …"
-    static func departure(_ departure: NearbyDeparture, stopName: String?, now: Date) -> String {
+    /// Without a distance (a saved route with no location): "… from College Green. …"
+    static func departure(_ departure: NearbyDeparture, stopName: String?, now: Date, showsDistance: Bool = true) -> String {
         let route = RouteName.display(departure.route)
         let isKnown = departure.destination != NearbyDeparture.unknownDestination
         var label = isKnown ? "\(route) to \(departure.destination)" : "\(route), destination unknown"
         if let stopName {
-            label += "\(isKnown ? "" : ",") from \(stopName), \(distance(metres: departure.distanceM))"
+            label += "\(isKnown ? "" : ",") from \(stopName)"
+            if showsDistance {
+                label += ", \(distance(metres: departure.distanceM))"
+            }
         }
         label += ". "
 
@@ -258,6 +262,24 @@ enum AccessibilityText {
             text += ", then \(parts.joined(separator: " and "))\(unit)"
         }
         return text + "."
+    }
+
+    /// A saved stop's row: "College Green, Stop 400 · 120 m. 39A to Ongar,
+    /// live, 2 minutes. 46A to Dún Laoghaire, scheduled, 8 minutes." `status`
+    /// stands in for the times when there are none.
+    static func savedStop(name: String, caption: String?, departures: [NearbyDeparture], status: String?, now: Date) -> String {
+        var label = name
+        if let caption { label += ", \(caption)" }
+        label += "."
+        if let status { return label + " \(status)." }
+        for departure in departures {
+            guard let first = departure.times.first else { continue }
+            let route = RouteName.display(departure.route)
+            let to = departure.destination == NearbyDeparture.unknownDestination ? route : "\(route) to \(departure.destination)"
+            let source = first.cancelled ? "cancelled" : source(first.source).lowercased()
+            label += " \(to), \(source), \(minutesPhrase(until: first.at, now: now))."
+        }
+        return label
     }
 
     /// "due now", "1 minute", "14 minutes".

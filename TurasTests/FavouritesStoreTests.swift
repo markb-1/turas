@@ -48,47 +48,136 @@ final class FavouritesStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testEntryWithoutAgencyMatchesAnyAgency() {
-        // Saved from the bundled list (no agency), then the server's list
-        // arrives with agency IDs: still one entry, still starred.
+    func testEntryWithoutAgencyIsReplacedByTheAgencyKeyedOne() {
+        // Selected from the bundled list (no agency), then again once the
+        // server's list arrives with agency IDs: still one entry.
         let store = FavouritesStore(defaults: defaults)
-        store.toggleStar(entry("39A", agency: nil))
         store.recordSelection(entry("39A", agency: nil))
-        XCTAssertTrue(store.isStarred(entry("39A", agency: "1")))
-
         store.recordSelection(entry("39A", agency: "1"))
         XCTAssertEqual(store.recents.map(\.route.agencyId), ["1"], "the agency-keyed entry replaces the old one")
-
-        store.toggleStar(entry("39A", agency: "1"))
-        XCTAssertTrue(store.starred.isEmpty)
     }
 
     @MainActor
-    func testStarToggleAndPerModeFilter() {
-        let store = FavouritesStore(defaults: defaults)
-        let bus = entry("39A", direction: 0)
-        let luas = entry("Green", mode: .luas, agency: "5242")
-
-        store.toggleStar(bus)
-        store.toggleStar(luas)
-        XCTAssertTrue(store.isStarred(bus))
-        XCTAssertTrue(store.isStarred(entry("39A", direction: 1)), "starring is per route, not per direction")
-        XCTAssertEqual(store.starred(for: .bus), [bus])
-        XCTAssertEqual(store.starred(for: .luas), [luas])
-
-        store.toggleStar(bus)
-        XCTAssertFalse(store.isStarred(bus))
-        XCTAssertEqual(store.starred, [luas])
-    }
-
-    @MainActor
-    func testPersistsAcrossInstances() {
+    func testRecentsPersistAcrossInstances() {
         let first = FavouritesStore(defaults: defaults)
         first.recordSelection(entry("39A", direction: 1))
-        first.toggleStar(entry("46A"))
-
         let second = FavouritesStore(defaults: defaults)
         XCTAssertEqual(second.recents, first.recents)
-        XCTAssertEqual(second.starred.map(\.route.name), ["46A"])
+    }
+
+    // MARK: - Saved
+
+    private let collegeGreen = SavedStop(StopTarget(SampleData.collegeGreen, mode: .bus))
+    private let abbeyStreet = SavedStop(StopTarget(SampleData.abbeyStreet, mode: .luas))
+
+    private func route(_ name: String = "39A", direction: Int = 0, destinations: [String] = ["Ongar"]) -> SavedRouteStop {
+        SavedRouteStop(route: RouteRef(name: name, agencyId: "1"), mode: .bus, direction: direction, headsign: destinations.first,
+                       stop: SavedPlace(id: "8220DB000400", name: "College Green", lat: 53.3441, lon: -6.2595), destinations: destinations)
+    }
+
+    @MainActor
+    func testStopsSaveOnceInOrderAndPersist() {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(collegeGreen)
+        store.save(abbeyStreet)
+        store.save(collegeGreen)
+        XCTAssertEqual(store.saved.stops.map(\.stop.id), ["8220DB000400", "LUAS-ABB"], "saving twice keeps one")
+        XCTAssertTrue(store.isSaved(SavedStop(StopTarget(SampleData.collegeGreen, mode: .bus), name: "Another name")),
+                      "a stop is the same by ID and mode, whatever it is called")
+        XCTAssertFalse(store.isSaved(SavedStop(StopTarget(SampleData.collegeGreen, mode: .luas))))
+
+        let reopened = FavouritesStore(defaults: defaults)
+        XCTAssertEqual(reopened.saved, store.saved)
+        XCTAssertEqual(reopened.saved.stops.first?.target, StopTarget(SampleData.collegeGreen, mode: .bus))
+    }
+
+    @MainActor
+    func testRemoveSaysWhereItWasSoUndoPutsItBack() {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(collegeGreen)
+        store.save(abbeyStreet)
+        let index = store.remove(collegeGreen)
+        XCTAssertEqual(index, 0)
+        XCTAssertEqual(store.saved.stops, [abbeyStreet])
+        store.save(collegeGreen, at: index)
+        XCTAssertEqual(store.saved.stops, [collegeGreen, abbeyStreet])
+        XCTAssertNil(store.remove(SavedStop(StopTarget(SampleData.taraStreet, mode: .train))))
+    }
+
+    @MainActor
+    func testRoutesAreKeyedByDirectionStopAndDestinations() {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(route())
+        XCTAssertTrue(store.isSaved(route()))
+        XCTAssertFalse(store.isSaved(route(direction: 1)))
+        XCTAssertFalse(store.isSaved(route(destinations: [])), "every trip is another entry than the Ongar run")
+        store.save(route(destinations: []))
+        XCTAssertEqual(store.saved.routes.count, 2)
+    }
+
+    @MainActor
+    func testReorderAndDelete() {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(route("39A"))
+        store.save(route("46A"))
+        store.save(route("15"))
+        store.moveRoutes(from: IndexSet(integer: 2), to: 0)
+        XCTAssertEqual(store.saved.routes.map(\.route.name), ["15", "39A", "46A"])
+        store.deleteRoutes(at: IndexSet(integer: 1))
+        XCTAssertEqual(store.saved.routes.map(\.route.name), ["15", "46A"])
+
+        store.save(collegeGreen)
+        store.save(abbeyStreet)
+        store.moveStops(from: IndexSet(integer: 1), to: 0)
+        XCTAssertEqual(store.saved.stops, [abbeyStreet, collegeGreen])
+        store.deleteStops(at: IndexSet(integer: 0))
+        XCTAssertEqual(FavouritesStore(defaults: defaults).saved.stops, [collegeGreen])
+    }
+
+    /// A later build adds journeys under the same key: this one reads the
+    /// document without them, skips an entry it cannot read, and keeps the
+    /// key it does not know when it writes.
+    @MainActor
+    func testSavedDocumentKeepsWhatThisBuildDoesNotKnow() throws {
+        let document = """
+        {"journeys": [{"id": "j1", "name": "To St. Stephen's Green", "ways": []}],
+         "stops": [{"stop": {"id": "X", "name": "Ferry pier", "lat": 53.3, "lon": -6.2}, "mode": "ferry", "memberIds": ["X"]},
+                   {"stop": {"id": "8220DB000400", "name": "College Green", "lat": 53.3441, "lon": -6.2595}, "mode": "bus", "memberIds": ["8220DB000400"]}]}
+        """
+        defaults.set(Data(document.utf8), forKey: FavouritesStore.savedKey)
+
+        let store = FavouritesStore(defaults: defaults)
+        XCTAssertEqual(store.saved.stops.map(\.stop.id), ["8220DB000400"], "the unknown mode is skipped, the rest read")
+        XCTAssertTrue(store.saved.routes.isEmpty, "a missing key reads as empty")
+
+        store.save(route())
+        let written = try XCTUnwrap(defaults.data(forKey: FavouritesStore.savedKey))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: written) as? [String: Any])
+        let journeys = try XCTUnwrap(object["journeys"] as? [[String: Any]])
+        XCTAssertEqual(journeys.first?["id"] as? String, "j1", "the journeys survive this build's write")
+        XCTAssertEqual((object["routes"] as? [Any])?.count, 1)
+    }
+
+    @MainActor
+    func testUnreadableDocumentStartsEmpty() {
+        defaults.set(Data("not json".utf8), forKey: FavouritesStore.savedKey)
+        XCTAssertTrue(FavouritesStore(defaults: defaults).saved.isEmpty)
+    }
+
+    @MainActor
+    func testLastTabIsRememberedAndStartsOnBus() {
+        let store = FavouritesStore(defaults: defaults)
+        XCTAssertEqual(store.lastTab, .bus)
+        store.lastTab = .saved
+        XCTAssertEqual(FavouritesStore(defaults: defaults).lastTab, .saved)
+        defaults.set("ferry", forKey: "turas.lastTab.v1")
+        XCTAssertEqual(FavouritesStore(defaults: defaults).lastTab, .bus, "an unknown tab opens on Bus")
+    }
+
+    @MainActor
+    func testOldStarredRoutesAreCleared() {
+        defaults.set(Data("[]".utf8), forKey: "turas.starredRoutes.v1")
+        _ = FavouritesStore(defaults: defaults)
+        XCTAssertNil(defaults.data(forKey: "turas.starredRoutes.v1"))
     }
 }

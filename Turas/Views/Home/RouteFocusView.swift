@@ -10,6 +10,12 @@ struct RouteFocusView: View {
     let onFlip: () async -> Void
     /// "Back to timeline", or "Back to stop" when focus came from the stop view.
     var backLabel = "Back to timeline"
+    var isSaved = false
+    /// The star; nil hides it.
+    var onToggleSave: (() -> Void)? = nil
+    /// "Saved · Undo" after the star is tapped.
+    var saveNote: HomeModel.SaveNote? = nil
+    var onUndoSave: () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -17,19 +23,24 @@ struct RouteFocusView: View {
         VStack(alignment: .leading, spacing: Theme.cardSpacing) {
             header
                 .padding(.horizontal, Theme.gutter)
-            ScrollView {
-                LazyVStack(spacing: Theme.cardSpacing) {
-                    arrivalsSection
-                    if let lastUpdated = focus.lastUpdated {
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            Text(ArrivalFormatting.updatedText(since: lastUpdated, now: focus.now()))
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
+            // The note is the stack's own child, not an overlay: VoiceOver
+            // would take an overlay as part of the scroll view and miss Undo.
+            ZStack(alignment: .topTrailing) {
+                ScrollView {
+                    LazyVStack(spacing: Theme.cardSpacing) {
+                        arrivalsSection
+                        if let lastUpdated = focus.lastUpdated {
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                Text(ArrivalFormatting.updatedText(since: lastUpdated, now: focus.now()))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                            }
                         }
                     }
+                    .padding(.horizontal, Theme.gutter)
+                    .padding(.bottom, Theme.gutter)
                 }
-                .padding(.horizontal, Theme.gutter)
-                .padding(.bottom, Theme.gutter)
+                floatingSaveNote
             }
         }
         .accessibilityElement(children: .contain)
@@ -45,6 +56,9 @@ struct RouteFocusView: View {
                 RouteBadge(route: focus.route.name, mode: focus.mode)
                 if !typeSize.isAccessibilitySize { titles }
                 Spacer(minLength: 0)
+                if let onToggleSave, focus.savedRoute != nil {
+                    SaveStar(isSaved: isSaved, item: "route", identifier: "focus.save", action: onToggleSave)
+                }
                 if focus.canFlip { flipButton }
             }
             if typeSize.isAccessibilitySize { titles }
@@ -62,6 +76,18 @@ struct RouteFocusView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(backLabel)
         .accessibilityIdentifier("focus.back")
+    }
+
+    /// "Saved · Undo" at the top of the list, under the star, so the header
+    /// keeps its layout while it shows.
+    @ViewBuilder
+    private var floatingSaveNote: some View {
+        if let saveNote {
+            SaveNoteView(note: saveNote, onUndo: onUndoSave)
+                .padding(.trailing, Theme.gutter)
+                .padding(.top, 2)
+                .transition(.opacity)
+        }
     }
 
     private var titles: some View {

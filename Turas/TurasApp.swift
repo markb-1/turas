@@ -84,8 +84,28 @@ final class AppDependencies {
             bundledStops: routeStopService,
             cacheDirectory: Self.staticDataCacheDirectory(environment: environment)
         )
-        self.favourites = FavouritesStore()
+        self.favourites = FavouritesStore(defaults: Self.favouritesDefaults(environment: environment))
     }
+
+    /// Where the saved items and last tab live. A UI-test stub run uses its
+    /// own suite, emptied at launch unless `TURAS_UITEST_KEEP_SAVED=1` (a
+    /// relaunch that checks what was remembered), so every test starts from
+    /// nothing saved on the Bus tab.
+    static func favouritesDefaults(environment: [String: String]) -> UserDefaults {
+        #if DEBUG
+        if isUITestStub(environment), let defaults = UserDefaults(suiteName: uiTestDefaultsSuite) {
+            if environment["TURAS_UITEST_KEEP_SAVED"] != "1" {
+                defaults.removePersistentDomain(forName: uiTestDefaultsSuite)
+            }
+            return defaults
+        }
+        #endif
+        return .standard
+    }
+
+    #if DEBUG
+    nonisolated static let uiTestDefaultsSuite = "com.turas.uitest"
+    #endif
 
     /// Where StaticDataStore caches routes and stops. A UI-test stub run
     /// keeps them in memory only: canned answers on disk would outlive the
@@ -122,6 +142,7 @@ final class AppDependencies {
         let nearby = NearbyModel(source: serverService, clock: clock)
         let search = SearchModel(source: serverService, places: placeSearch)
         let stations = StationStore(source: serverService)
+        let saved = SavedModel(store: favourites, stops: serverService, routes: serverService, clock: clock)
         let serverService = serverService
         let staticData = staticData
         let routeShapeService = routeShapeService
@@ -135,7 +156,7 @@ final class AppDependencies {
         let refreshRoutes: HomeModel.RouteRefresh = {
             await staticData.refreshRoutesIfStale()
         }
-        return HomeModel(nearby: nearby, search: search, stations: stations, location: locationService, refreshRoutes: refreshRoutes, makeFocus: { target, centre, userLocation in
+        return HomeModel(nearby: nearby, search: search, stations: stations, saved: saved, location: locationService, clock: clock, refreshRoutes: refreshRoutes, makeFocus: { target, centre, userLocation in
             RouteFocusModel(
                 target: target, centre: centre, userLocation: userLocation,
                 source: serverService, staticData: staticData, shapes: routeShapeService, clock: clock
