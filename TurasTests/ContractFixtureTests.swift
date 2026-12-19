@@ -242,4 +242,41 @@ final class ContractFixtureTests: XCTestCase {
         XCTAssertEqual(dawson.lat, 53.3402, accuracy: 1e-9)
         XCTAssertEqual(dawson.lon, -6.2588, accuracy: 1e-9)
     }
+
+    func testRides() throws {
+        let response = try ServerJSON.decoder.decode(RidesResponse.self, from: Fixture.data("rides"))
+
+        XCTAssertEqual(response.from, RideStop(id: "8250DB002859", name: "Ballinteer Pk"))
+        XCTAssertEqual(response.to, RideStop(id: "8250DB002825", name: "Dundrum Luas"))
+        XCTAssertEqual(response.mode, .bus)
+        XCTAssertTrue(response.served)
+        XCTAssertNil(response.nextDeparture, "null while there are rides")
+
+        // Structure the app relies on.
+        XCTAssertEqual(response.rides.map(\.depart.at), response.rides.map(\.depart.at).sorted(), "by departure")
+        for ride in response.rides {
+            XCTAssertGreaterThanOrEqual(ride.arrive.at, ride.depart.at, "never arrives before it leaves: \(ride.tripId)")
+            XCTAssertFalse(ride.cancelled && ride.untracked, "a cancelled ride is never untracked")
+        }
+
+        // Values from the server's fixture.
+        XCTAssertEqual(response.rides.map(\.tripId), ["6088_3824", "6088_3825", "6088_3826"])
+        let live = response.rides[0]
+        XCTAssertEqual(live, Ride(
+            tripId: "6088_3824", headsign: "Dundrum Luas",
+            depart: Ride.Departure(at: elevenUTC.addingTimeInterval(4 * 60), delay: 489, source: .live),
+            arrive: Ride.Arrival(at: elevenUTC.addingTimeInterval(9 * 60), source: .live, basis: .trip)
+        ))
+        XCTAssertFalse(live.arrive.isApproximate)
+        let cancelled = response.rides[1]
+        XCTAssertTrue(cancelled.cancelled)
+        XCTAssertEqual(cancelled.depart.source, .realtime)
+        XCTAssertEqual(cancelled.arrive.at, elevenUTC.addingTimeInterval(25 * 60))
+        let untracked = response.rides[2]
+        XCTAssertTrue(untracked.untracked)
+        XCTAssertNil(untracked.headsign, "omitted when empty")
+        XCTAssertEqual(untracked.depart.source, .timetable)
+        XCTAssertEqual(untracked.arrive.basis, .runTime)
+        XCTAssertTrue(untracked.arrive.isApproximate)
+    }
 }

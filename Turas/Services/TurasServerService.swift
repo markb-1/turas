@@ -142,6 +142,26 @@ actor TurasServerService {
         return try ServerJSON.decoder.decode([Station]?.self, from: data) ?? []
     }
 
+    // MARK: - Journeys
+
+    /// Fetches one leg of a saved journey: the trips of a route and
+    /// direction from `from` to the later stop `to` in the next 150
+    /// minutes, timed at both. Without an agency the server picks one
+    /// serving `from`.
+    func fetchRides(route: RouteRef, direction: Int, from: String, to: String) async throws -> RidesResponse {
+        var query = [
+            URLQueryItem(name: "route", value: route.name),
+            URLQueryItem(name: "direction", value: String(direction)),
+            URLQueryItem(name: "from", value: from),
+            URLQueryItem(name: "to", value: to),
+        ]
+        if let agency = route.agencyId, !agency.isEmpty {
+            query.append(URLQueryItem(name: "agency", value: agency))
+        }
+        let data = try await get("/api/v1/rides", query: query)
+        return try ServerJSON.decoder.decode(RidesResponse.self, from: data)
+    }
+
     // MARK: - Private
 
     private func get(_ path: String, query: [URLQueryItem]) async throws -> Data {
@@ -240,7 +260,12 @@ protocol StationSource: Sendable {
     func fetchStations(mode: TransportMode) async throws -> [Station]
 }
 
-extension TurasServerService: NearbySource, SearchSource, FocusSource, StopSource, StationSource {}
+/// Where the journey cards get each leg's rides.
+protocol RideSource: Sendable {
+    func fetchRides(route: RouteRef, direction: Int, from: String, to: String) async throws -> RidesResponse
+}
+
+extension TurasServerService: NearbySource, SearchSource, FocusSource, StopSource, StationSource, RideSource {}
 
 // MARK: - Server JSON Models
 

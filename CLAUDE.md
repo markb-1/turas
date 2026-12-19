@@ -69,7 +69,9 @@ Turas/
                             RouteLabelling (shared operatorLabel/headsign(for:) for
                             TransitRoute and RouteSearchResult), MapLayout (pin merging,
                             names and route stop thinning by the camera's scale), Saved
-                            (SavedStop, SavedRouteStop, SavedPlace, SavedList, HomeTab)
+                            (SavedStop, SavedRouteStop, SavedPlace, SavedList, HomeTab),
+                            Ride (RidesResponse, one journey leg), ConnectionPlanner
+                            (pairs a journey's legs and judges each change; pure)
   Services/
     TurasServerService      actor; the only HTTP client (x-api-key header)
     StaticDataStore         actor; routes/stops from server -> disk cache -> bundle
@@ -260,6 +262,24 @@ headsign: the server splits every mode's rows by destination, so several rows ca
 route and direction. `/nearby` leaves out a train that ends at a station nearer than the
 row's own; `/departures` still lists it. A row opens route focus with its own headsign.
 
+### Journeys
+
+A saved journey has ways, each 2-3 legs (route, direction, from, to) with walks between
+them. `/rides` answers one leg; `ConnectionPlanner` (pure, re-run on each 5 s tick) pairs
+them. For each leg-1 ride that can still be caught (leave by = departure − walk to the
+start ≥ now − 30 s; that walk comes from the user's location within 2 km, else the saved
+one), each later leg takes its first ride leaving at or after the arrival plus the walk.
+Cancelled rides never pair. A change's spare time (slack) is judged against `need`: from
+the arriving ride's source and how far off its arrival is, live under 3 min 2 min, 3-7 3,
+7-12 4, beyond 6; realtime +1; timetable or untracked 6. Under it the change is tight,
+and stays tight until slack clears need by 30 s (the tight set goes back in each run). A
+change names the ride it just misses (leaving in the 3 min before ready) and its
+fallback (the next ride); a tight connection carries the arrival via that fallback. A
+later leave reaching the same last ride replaces an earlier one unless it is tight and
+the earlier is not. Best: the earliest arrival among judged, non-tight connections, ties
+within 2 min to fewer timetable-only legs, then the later leave. Data over 2 min old
+keeps its times and loses its verdicts.
+
 ## Bundled data
 
 `Turas/Resources/*.json` is built from the TFI static GTFS feed by one script (Python 3
@@ -315,6 +335,7 @@ sends `x-api-key`. Dates are RFC 3339; the decoder accepts whole or fractional s
 | `fetchNearby(lat:lon:mode:)` | `GET /api/v1/nearby?lat=&lon=&mode=` -> `{stops: [{id, name, lat, lon, distance_m}], departures: [{route, agency_id, direction, headsign?, stop_id, distance_m, times: [{trip_id, at, delay, source: live\|realtime\|timetable, cancelled}]}]}`; `stops` is every stop of the mode within the radius (300 m bus, 800 m Luas/train), nearest first, at most 30 |
 | `fetchDepartures(stopIds:)` | `GET /api/v1/departures?stop_id=a[,b,...]` (up to 8) -> `{stop: {id, name, code?, lat, lon, modes}, departures: [...]}` (rows as `/nearby`, `distance_m` 0, `stop_id` the member the row leaves from, the soonest where several serve a route, direction and headsign; `stop` the first known ID; unknown IDs skipped; Luas: both platforms, a member whose forecasts fail left out); 404 `unknown stop` when none is known; 502 for a Luas stop when every forecast call failed or it has no forecast code |
 | `fetchStations(mode:)` | `GET /api/v1/stations?mode=luas\|train` -> `[{id, name, lat, lon}]` (one per Luas stop, platforms merged into the lower stop ID); 400 for bus |
+| `fetchRides(route:direction:from:to:)` | `GET /api/v1/rides?route=&direction=&from=&to=[&agency=]` -> `{from: {id, name}, to: {id, name}, mode, served, rides: [{trip_id, headsign?, cancelled, untracked, depart: {at, delay, source}, arrive: {at, source, basis: trip\|run_time}}], next_departure: {at}\|null}`: departures from `from` in the next 150 min (at most 40) timed at `to`; `served` false (no rides) when the route no longer runs from one to the other; `next_departure` only when `rides` is empty and the leg is served (within 7 days); 404 `unknown stop` (and from a server without it) |
 | `search(query:mode:near:)` | `GET /api/v1/search?q=[&mode=][&lat=&lon=]` -> `{stops: [{id, name, lat, lon, modes, stop_ids?}], routes: [{name, agency_id, agency_name?, mode, headsign_outbound?, headsign_inbound?}], routes_there?: [{name, agency_id, agency_name?, mode, direction, headsign?, headsigns, from: {id, name, lat, lon, distance_m}, to: {id, name}}]}`; with lat/lon, same-named stops of a mode within 250 m are one result (`id` the nearest, `stop_ids` nearest first) and `routes_there` (omitted when empty) lists the routes from a stop within 2 km to a stop matching the query |
 
 Errors are `{"error": "..."}`. 401/403 means a bad key, 429 the per-client rate limit
@@ -325,7 +346,7 @@ last good data and retry.
 
 ### Contract fixtures
 
-`TurasTests/Fixtures/{vehicles,arrivals,routes,stops,error,nearby,search,departures,stations}.json` are byte-identical
+`TurasTests/Fixtures/{vehicles,arrivals,routes,stops,error,nearby,search,departures,stations,rides}.json` are byte-identical
 copies of the server's `testdata/contract/*.json`, which the server's
 `TestContractFixtures` checks against its encoder. `ContractFixtureTests`
 (`TurasTests/ContractFixtureTests.swift`) decodes them here. When the server contract

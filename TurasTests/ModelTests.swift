@@ -38,4 +38,22 @@ final class ModelTests: XCTestCase {
         XCTAssertNil(route.headsign(for: 0))
         XCTAssertNil(route.headsign(for: 1))
     }
+
+    func testRidesFromANewerServerStillDecode() throws {
+        let json = """
+        {"from": {"id": "A", "name": "A"}, "to": {"id": "B", "name": "B"}, "mode": "luas",
+         "rides": [{"trip_id": "t", "depart": {"at": "2026-12-19T21:49:00Z", "source": "radar"},
+                    "arrive": {"at": "2026-12-19T22:04:00Z", "source": "radar", "basis": "guess"}}]}
+        """
+        let response = try ServerJSON.decoder.decode(RidesResponse.self, from: Data(json.utf8))
+        XCTAssertTrue(response.served, "missing: served")
+        XCTAssertNil(response.nextDeparture)
+        let ride = try XCTUnwrap(response.rides.first)
+        XCTAssertFalse(ride.cancelled)
+        XCTAssertFalse(ride.untracked)
+        XCTAssertEqual(ride.depart.delay, 0)
+        XCTAssertEqual(ride.depart.source, .timetable, "an unknown source claims nothing")
+        XCTAssertEqual(ride.arrive.source, .timetable)
+        XCTAssertEqual(ride.arrive.basis, .runTime, "an unknown basis reads as \"about\"")
+    }
 }
