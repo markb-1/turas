@@ -53,10 +53,14 @@ struct RouteFocusTarget: Hashable, Sendable {
     /// From a route that goes to a searched place: every destination of the
     /// trips that get there from `stop`. Empty: the headsign alone.
     var destinations: [String] = []
+    /// A saved route that listed every trip when it was starred: the
+    /// headsign does not narrow the times.
+    var listsAll = false
 
     /// The destinations the times are narrowed to.
     var narrowedTo: [String] {
         if !destinations.isEmpty { return destinations }
+        if listsAll { return [] }
         guard let headsign, !headsign.isEmpty else { return [] }
         return [headsign]
     }
@@ -231,6 +235,17 @@ final class RouteFocusModel: ObservableObject {
         }.map(\.id))
         guard !matching.isEmpty else { return (all, []) }
         return (all.filter { matching.contains($0.id) || target.rowTrips.contains($0.id) }, destinations)
+    }
+
+    /// What the header's star saves: this route, direction and stop, and the
+    /// destinations the times are narrowed to (none after ⇄ or from a route
+    /// search result, which list every trip). Nil until there is a stop.
+    var savedRoute: SavedRouteStop? {
+        guard let stop = highlightedStop else { return nil }
+        let destinations = requestedStop != nil ? target.narrowedTo : []
+        return SavedRouteStop(route: route, mode: mode, direction: direction, headsign: headsign,
+                              stop: SavedPlace(id: stop.id, name: stop.name, lat: stop.lat, lon: stop.lon),
+                              destinations: destinations)
     }
 
     /// The vehicles to draw, by the same rule as the times: opened from a

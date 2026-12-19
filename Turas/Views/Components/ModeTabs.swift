@@ -1,25 +1,26 @@
 import SwiftUI
 
-/// Bus / Luas / Train. The selected tab is brand on card. At
+/// Saved / Bus / Luas / Train. The selected tab is brand on card. At
 /// accessibility type sizes the icon sits over the label, which keeps the
-/// words whole, and both stop growing at a size three tabs can hold.
+/// words whole, and both stop growing at a size four tabs can hold.
 struct ModeTabs: View {
-    let selected: TransportMode
-    let onSelect: (TransportMode) -> Void
+    let selected: HomeTab
+    let onSelect: (HomeTab) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: Theme.cardSpacing) {
-            ForEach(TransportMode.allCases) { mode in
-                let isSelected = mode == selected
+            ForEach(HomeTab.allCases) { tab in
+                let isSelected = tab == selected
                 Button {
-                    onSelect(mode)
+                    onSelect(tab)
                 } label: {
-                    label(mode)
+                    label(tab)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
-                        .padding(.horizontal, typeSize.isAccessibilitySize ? 6 : 12)
+                        .minimumScaleFactor(0.75) // "Saved" whole at the largest sizes
+                        .padding(.horizontal, typeSize.isAccessibilitySize ? 4 : 8)
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
                         .background(isSelected ? Theme.brand : Theme.card,
@@ -27,24 +28,24 @@ struct ModeTabs: View {
                         .foregroundStyle(isSelected ? Color.white : Theme.ink)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(mode.label)
-                .accessibilityHint("Shows what's leaving by \(mode.label.lowercased())")
+                .accessibilityLabel(tab.label)
+                .accessibilityHint(tab.mode.map { "Shows what's leaving by \($0.label.lowercased())" } ?? "Shows your saved stops and routes")
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                .accessibilityIdentifier("home.tab.\(mode.rawValue)")
+                .accessibilityIdentifier("home.tab.\(tab.rawValue)")
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
     }
 
     @ViewBuilder
-    private func label(_ mode: TransportMode) -> some View {
+    private func label(_ tab: HomeTab) -> some View {
         if typeSize.isAccessibilitySize {
             VStack(spacing: 2) {
-                Image(systemName: mode.iconName)
-                Text(mode.label)
+                Image(systemName: tab.iconName)
+                Text(tab.label)
             }
         } else {
-            Label(mode.label, systemImage: mode.iconName)
+            Label(tab.label, systemImage: tab.iconName)
         }
     }
 }

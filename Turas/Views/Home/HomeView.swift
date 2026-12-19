@@ -139,13 +139,10 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Theme.surface)
             } else if isInFocus, let focus = model.focus {
-                Group {
-                    if model.stop != nil {
-                        RouteFocusView(focus: focus, onBack: model.closeFocus, onFlip: model.flipFocus, backLabel: "Back to stop")
-                    } else {
-                        RouteFocusView(focus: focus, onBack: model.closeFocus, onFlip: model.flipFocus)
-                    }
-                }
+                RouteFocusView(focus: focus, onBack: model.closeFocus, onFlip: model.flipFocus,
+                               backLabel: model.stop != nil ? "Back to stop" : backLabel,
+                               isSaved: model.isFocusSaved, onToggleSave: model.toggleSavedRoute,
+                               saveNote: model.saveNote?.item == .route ? model.saveNote : nil, onUndoSave: model.undoSaveNote)
                 .gesture(
                     DragGesture(minimumDistance: 40)
                         .onEnded { value in
@@ -157,7 +154,9 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Theme.surface)
             } else if stopTarget != nil, let stop = model.stop {
-                StopView(stop: stop, onBack: model.closeStop, onSelect: { model.openFocus(departure: $0) })
+                StopView(stop: stop, onBack: model.closeStop, onSelect: { model.openFocus(departure: $0) },
+                         backLabel: backLabel, isSaved: model.isStopSaved, onToggleSave: model.toggleSavedStop,
+                         saveNote: model.saveNote?.item == .stop ? model.saveNote : nil, onUndoSave: model.undoSaveNote)
                     .gesture(
                         DragGesture(minimumDistance: 40)
                             .onEnded { value in
@@ -171,6 +170,11 @@ struct HomeView: View {
             }
         }
         .padding(.top, 8)
+    }
+
+    /// Back from the stop view or route focus to the tab beneath.
+    private var backLabel: String {
+        model.tab == .saved ? "Back to saved" : "Back to timeline"
     }
 
     @ViewBuilder
@@ -188,14 +192,18 @@ struct HomeView: View {
                 .padding(.horizontal, Theme.gutter)
                 .accessibilityIdentifier("home.locationNote")
         }
-        ModeTabs(selected: model.mode, onSelect: model.selectMode)
+        ModeTabs(selected: model.tab, onSelect: model.selectTab)
             .padding(.horizontal, Theme.gutter)
-        DepartureTimeline(
-            nearby: model.nearby,
-            mode: model.mode,
-            onSelect: { model.openFocus(departure: $0) },
-            onRetry: model.nearby.retry
-        )
+        if model.tab == .saved {
+            SavedListView(saved: model.saved, onSelectRoute: model.openSavedRoute, onSelectStop: model.openSavedStop)
+        } else {
+            DepartureTimeline(
+                nearby: model.nearby,
+                mode: model.mode,
+                onSelect: { model.openFocus(departure: $0) },
+                onRetry: model.nearby.retry
+            )
+        }
     }
 }
 
@@ -218,7 +226,7 @@ private struct HomeMap: View {
     var body: some View {
         map
             .overlay {
-                if model.screen.mapFollowsTimeline {
+                if model.showsCentreMarker {
                     CentreMarker(isLifted: isMapMoving)
                 }
             }
@@ -238,15 +246,17 @@ private struct HomeMap: View {
             if model.screen.isFocus, let focus = model.focus {
                 routeContent(focus)
             } else {
-                if model.screen.mapFollowsTimeline {
+                if model.showsCentreMarker {
                     // The mode's radius around the marker: what the timeline looks at.
                     MapCircle(center: liveCentre ?? model.centre, radius: model.mode.nearbyRadiusMetres)
                         .foregroundStyle(Theme.brand.opacity(0.07))
                         .stroke(Theme.brand.opacity(0.3), lineWidth: 1)
                 }
+                // Saved stops are few and can be any mode: always drawn, named as stations are.
+                let isSaved = model.tab == .saved
                 ForEach(MapLayout.pinGroups(model.mapPins, metresPerPoint: metresPerPoint,
-                                            hidingBeyond: MapLayout.pinScaleLimit(for: model.mode),
-                                            namingWithin: MapLayout.labelScale(for: model.mode))) { group in
+                                            hidingBeyond: isSaved ? nil : MapLayout.pinScaleLimit(for: model.mode),
+                                            namingWithin: MapLayout.labelScale(for: isSaved ? .luas : model.mode))) { group in
                     pinAnnotation(group)
                 }
             }
@@ -319,10 +329,10 @@ private struct HomeMap: View {
     private func pinAnnotation(_ group: MapLayout.PinGroup) -> some MapContent {
         Annotation(group.pins[0].target.name, coordinate: group.coordinate, anchor: .center) {
             if group.pins.count == 1, let pin = group.pins.first {
-                StopPin(name: pin.target.name, showsLabel: group.showsLabel, isHighlighted: pin.isHighlighted)
+                StopPin(name: pin.target.name, showsLabel: group.showsLabel, isHighlighted: pin.isHighlighted, isSaved: pin.isSaved)
                     .onTapGesture { model.openStop(pin.target) }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(AccessibilityText.stop(name: pin.target.name))
+                    .accessibilityLabel(AccessibilityText.stop(name: pin.target.name) + (pin.isSaved ? ", saved" : ""))
                     .accessibilityHint("Shows departures from this stop")
                     .accessibilityAddTraits(pin.isHighlighted ? [.isButton, .isSelected] : .isButton)
                     .accessibilityIdentifier("map.pin.\(pin.id)")

@@ -82,7 +82,9 @@ final class ComponentRenderTests: XCTestCase {
         let nearby = NearbyModel(source: FakeNearbySource(), clock: clock.appClock)
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaceSearch(), clock: clock.appClock)
         let store = StaticDataStore(source: EmptyStaticSource(), bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
-        let model = HomeModel(nearby: nearby, search: search, stations: StationStore(source: FakeStationSource()), location: RenderLocation(), makeFocus: { target, centre, userLocation in
+        let favourites = FavouritesStore(defaults: UserDefaults(suiteName: "ComponentRenderTests-\(UUID().uuidString)")!)
+        let saved = SavedModel(store: favourites, stops: FakeStopSource(), routes: FakeFocusSource(), clock: clock.appClock)
+        let model = HomeModel(nearby: nearby, search: search, stations: StationStore(source: FakeStationSource()), saved: saved, location: RenderLocation(), makeFocus: { target, centre, userLocation in
             RouteFocusModel(target: target, centre: centre, userLocation: userLocation, source: FakeFocusSource(),
                             staticData: store, shapes: RouteShapeService(shapes: [:]), clock: clock.appClock, headsignLookup: [:])
         }, makeStop: { target, userLocation in
@@ -98,8 +100,15 @@ final class ComponentRenderTests: XCTestCase {
         model.openFocus(departure: model.stop!.departures[0])
         render(HomeView(model: model)) // focus over the stop view
         model.closeFocus()
+        model.toggleSavedStop() // starred pin, "Saved · Undo"
+        render(HomeView(model: model))
         model.closeStop()
         render(HomeView(model: model))
+
+        model.selectTab(.saved) // the Saved list: a stop, no marker or circle
+        render(HomeView(model: model))
+        model.favourites.deleteStops(at: IndexSet(integer: 0))
+        render(HomeView(model: model)) // empty
     }
 
     func testStopViewFooterHidesWhenTheBannerSpeaksForTheRows() {

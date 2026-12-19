@@ -3,8 +3,8 @@ import SwiftUI
 /// A stop on the map: a small dot drawn at the stop itself (the annotation
 /// is anchored at its centre), named underneath when there is room; larger
 /// when it is the open stop. Several stops too close to tell apart are one
-/// dot with a second peeking out behind it. The tap area is 44 pt whatever
-/// the dot's size.
+/// dot with a second peeking out behind it. A saved stop's dot is larger
+/// and carries a star. The tap area is 44 pt whatever the dot's size.
 struct StopPin: View {
     let name: String
     let showsLabel: Bool
@@ -12,11 +12,13 @@ struct StopPin: View {
     /// How many stops the dot stands for (VoiceOver says the number).
     var count = 1
     var tint: Color = Theme.brand
+    var isSaved = false
 
     static let tapSize: CGFloat = 44
 
     private var diameter: CGFloat {
         if count > 1 { return 13 }
+        if isSaved { return isHighlighted ? 22 : 17 }
         return isHighlighted ? 18 : 10
     }
 
@@ -53,6 +55,14 @@ struct StopPin: View {
             .fill(tint)
             .frame(width: diameter, height: diameter)
             .overlay(Circle().stroke(Theme.card, lineWidth: isHighlighted ? 3 : 1.5))
+            .overlay {
+                if isSaved, count == 1 {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: diameter * 0.55, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 }
 
@@ -74,6 +84,7 @@ struct RouteStopDot: View {
         StopPin(name: "College Green", showsLabel: true)
         StopPin(name: "Dame Street", showsLabel: true, isHighlighted: true)
         StopPin(name: "", showsLabel: false, count: 3)
+        StopPin(name: "Saved", showsLabel: true, isSaved: true)
         RouteStopDot(tint: Theme.luasRed)
     }
     .padding(40)

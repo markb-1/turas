@@ -3,6 +3,7 @@ import CoreLocation
 import Foundation
 import MapKit
 import SwiftUI
+import UIKit
 
 /// The home screen: which panel is showing, the mode, the map camera and
 /// the user's location. Rows, search results, the stop view and route
@@ -38,6 +39,8 @@ final class HomeModel: ObservableObject {
     struct MapPin: Identifiable, Equatable {
         let target: StopTarget
         let isHighlighted: Bool
+        /// A saved stop: the pin carries a star.
+        var isSaved = false
 
         var id: String { target.id }
     }
@@ -59,7 +62,15 @@ final class HomeModel: ObservableObject {
         mode == .bus ? homeSpan : MKCoordinateSpan(latitudeDelta: 0.024, longitudeDelta: 0.024)
     }
 
-    @Published private(set) var screen: Screen = .timeline
+    @Published private(set) var screen: Screen = .timeline {
+        didSet {
+            if screen != oldValue { clearSaveNote() }
+        }
+    }
+    /// The tab: Saved, or the timeline of `mode`.
+    @Published private(set) var tab: HomeTab
+    /// The timeline's mode: the tab's, or on Saved the last one shown (search
+    /// puts its results first).
     @Published private(set) var mode: TransportMode = .bus
     @Published var cameraPosition: MapCameraPosition = .region(MKCoordinateRegion(center: HomeModel.cityCentre, span: HomeModel.homeSpan)) {
         didSet {
@@ -78,7 +89,31 @@ final class HomeModel: ObservableObject {
     let nearby: NearbyModel
     let search: SearchModel
     let stations: StationStore
+    let saved: SavedModel
+    var favourites: FavouritesStore { saved.store }
 
+    /// What a star just did, shown with Undo for a few seconds.
+    struct SaveNote: Equatable {
+        enum Item { case stop, route }
+        let item: Item
+        /// Saved, or taken away.
+        let isSaved: Bool
+
+        var text: String { isSaved ? "Saved" : "Removed" }
+    }
+
+    /// How long "Saved · Undo" stays.
+    static let saveNoteDuration: Duration = .seconds(4)
+    @Published private(set) var saveNote: SaveNote?
+    private var undoSave: (() -> Void)?
+    private var saveNoteTask: Task<Void, Never>?
+
+    private let clock: AppClock
+    /// Tells VoiceOver something (a star's "Saved").
+    private let announce: @MainActor (String) -> Void
+    /// While VoiceOver runs the note stays until the screen changes: a timed
+    /// Undo is gone before a VoiceOver user reaches it.
+    private let isVoiceOverRunning: @MainActor () -> Bool
     private let location: LocationProviding
     private let makeFocus: FocusFactory
     private let makeStop: StopFactory
@@ -108,7 +143,11 @@ final class HomeModel: ObservableObject {
         nearby: NearbyModel,
         search: SearchModel,
         stations: StationStore,
+        saved: SavedModel,
         location: LocationProviding,
+        clock: AppClock = .system,
+        announce: @escaping @MainActor (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) },
+        isVoiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
         refreshRoutes: RouteRefresh? = nil,
         makeFocus: @escaping FocusFactory,
         makeStop: @escaping StopFactory
@@ -116,14 +155,29 @@ final class HomeModel: ObservableObject {
         self.nearby = nearby
         self.search = search
         self.stations = stations
+        self.saved = saved
+        self.clock = clock
+        self.announce = announce
+        self.isVoiceOverRunning = isVoiceOverRunning
         self.location = location
         self.makeFocus = makeFocus
         self.makeStop = makeStop
         self.refreshRoutes = refreshRoutes
+        self.tab = saved.store.lastTab
         // Views observe this model; forward the children's changes.
         nearby.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         search.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         stations.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        saved.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        // The app reopens on the last tab used.
+        if let mode = tab.mode {
+            self.mode = mode
+            nearby.setMode(mode)
+            search.setMode(mode)
+            cameraPosition = .region(MKCoordinateRegion(center: Self.cityCentre, span: Self.span(for: mode)))
+        } else {
+            nearby.pause() // the timeline waits until a mode tab shows
+        }
         location.authorizationStatusPublisher
             .removeDuplicates()
             .dropFirst()
@@ -137,6 +191,7 @@ final class HomeModel: ObservableObject {
                 let usable = Self.isAuthorised(status) ? coordinate : nil
                 self?.stop?.userLocation = usable
                 self?.focus?.userLocation = usable
+                self?.saved.userLocation = usable
             }
             .store(in: &cancellables)
     }
@@ -147,9 +202,12 @@ final class HomeModel: ObservableObject {
         locationState == .undecided && location.authorizationStatus == .notDetermined && screen == .timeline
     }
 
+    /// "Showing city centre" explains the timeline's place, so Saved (which
+    /// does not follow the map) leaves it out. "Location is off" stays: the
+    /// saved rows' distances need it.
     var locationNote: String? {
         switch locationState {
-        case .cityCentre: return isAtCityCentre ? "Showing city centre" : nil
+        case .cityCentre: return isAtCityCentre && tab != .saved ? "Showing city centre" : nil
         case .off: return "Location is off"
         case .undecided, .located: return nil
         }
@@ -187,6 +245,9 @@ final class HomeModel: ObservableObject {
     /// (within 300 m of the centre), or every station of the mode once
     /// `/stations` has answered, with `/nearby`'s stops until then.
     var pins: [StopTarget] {
+        if tab == .saved {
+            return favourites.saved.stops.map(\.target)
+        }
         if mode != .bus, let stations = stations.stations(for: mode) {
             return stations.map { StopTarget($0, mode: mode) }
         }
@@ -198,14 +259,24 @@ final class HomeModel: ObservableObject {
     /// pins fetched for the timeline's place).
     var mapPins: [MapPin] {
         let pins = pins
-        guard case .stop(let target) = screen else {
-            return pins.map { MapPin(target: $0, isHighlighted: false) }
+        let savedIds = Set(favourites.saved.stops.map(\.id))
+        func pin(_ target: StopTarget, highlighted: Bool) -> MapPin {
+            MapPin(target: target, isHighlighted: highlighted, isSaved: savedIds.contains(SavedStop(target).id))
         }
-        var drawn = pins.map { MapPin(target: $0, isHighlighted: $0.id == target.id) }
+        guard case .stop(let target) = screen else {
+            return pins.map { pin($0, highlighted: false) }
+        }
+        var drawn = pins.map { pin($0, highlighted: $0.id == target.id) }
         if !pins.contains(where: { $0.id == target.id }) {
-            drawn.append(MapPin(target: target, isHighlighted: true))
+            drawn.append(pin(target, highlighted: true))
         }
         return drawn
+    }
+
+    /// The centre marker and the mode's circle: the timeline's place. Saved
+    /// has no place; the map stays where it is.
+    var showsCentreMarker: Bool {
+        tab != .saved && (screen == .timeline || screen == .search)
     }
 
     // MARK: - Lifecycle
@@ -214,7 +285,11 @@ final class HomeModel: ObservableObject {
         guard !hasAppeared else { return }
         hasAppeared = true
         refreshRouteListsIfStale()
-        stations.load(mode)
+        if tab == .saved {
+            saved.show()
+        } else {
+            stations.load(mode)
+        }
         switch location.authorizationStatus {
         case .notDetermined:
             locationState = .undecided
@@ -241,7 +316,11 @@ final class HomeModel: ObservableObject {
         case .focus, .stop:
             return // The timeline stays paused under them.
         case .timeline, .search:
-            nearby.scenePhaseChanged(to: phase)
+            if tab == .saved {
+                saved.scenePhaseChanged(to: phase)
+            } else {
+                nearby.scenePhaseChanged(to: phase)
+            }
         }
     }
 
@@ -279,7 +358,11 @@ final class HomeModel: ObservableObject {
         }
         if case .stop = screen { return }
         search.near = centre
-        nearby.cameraSettled(at: centre)
+        if tab == .saved {
+            nearby.returnPlaceChanged(to: centre) // fetched when a mode tab shows
+        } else {
+            nearby.cameraSettled(at: centre)
+        }
     }
 
     // MARK: - Location
@@ -370,9 +453,33 @@ final class HomeModel: ObservableObject {
         }
     }
 
-    // MARK: - Modes
+    // MARK: - Tabs
+
+    /// A tab: Saved pauses the timeline and polls the saved items; a mode
+    /// tab the reverse. Remembered for the next launch.
+    func selectTab(_ tab: HomeTab) {
+        guard tab != self.tab else { return }
+        let wasSaved = self.tab == .saved
+        self.tab = tab
+        favourites.lastTab = tab
+        let isShowing = screen == .timeline || screen == .search
+        guard let mode = tab.mode else {
+            nearby.pause()
+            if isShowing { saved.show() }
+            return
+        }
+        if wasSaved {
+            saved.hide()
+            if isShowing { nearby.resume() }
+        }
+        switchMode(to: mode)
+    }
 
     func selectMode(_ mode: TransportMode) {
+        selectTab(HomeTab(mode))
+    }
+
+    private func switchMode(to mode: TransportMode) {
         guard mode != self.mode else { return }
         let old = self.mode
         self.mode = mode
@@ -483,6 +590,7 @@ final class HomeModel: ObservableObject {
         }
         if let stop {
             guard stop.target.id != target.id || stop.target.mode != target.mode else { return }
+            clearSaveNote()
             // Replacing a stop: the saved timeline camera still stands.
             stop.stop()
             stopCancellable = nil
@@ -574,26 +682,122 @@ final class HomeModel: ObservableObject {
         focus = nil
     }
 
+    // MARK: - Saved
+
+    /// A saved stop: its stop view, at the street zoom.
+    func openSavedStop(_ saved: SavedStop) {
+        openStop(saved.target, span: Self.homeSpan)
+    }
+
+    /// A saved route: route focus at its stop, narrowed as it was saved.
+    func openSavedRoute(_ saved: SavedRouteStop) {
+        openFocus(saved.target, centre: saved.stop.coordinate)
+    }
+
+    /// The stop view's stop is saved.
+    var isStopSaved: Bool {
+        guard let stop else { return false }
+        return favourites.isSaved(SavedStop(stop.target))
+    }
+
+    /// Route focus's route, direction and stop are saved, narrowed to any
+    /// destinations: "14 to Dundrum Luas" stays filled after ⇄ twice.
+    var isFocusSaved: Bool {
+        guard let saved = focus?.savedRoute else { return false }
+        return favourites.savedEntry(matching: saved) != nil
+    }
+
+    /// The stop view's star: saves the stop (under the server's name once
+    /// known), or takes it away.
+    func toggleSavedStop() {
+        guard let stop else { return }
+        let item = SavedStop(stop.target, name: stop.name)
+        let store = favourites
+        if let index = store.remove(item) {
+            showSaveNote(SaveNote(item: .stop, isSaved: false)) { store.save(item, at: index) }
+        } else {
+            store.save(item)
+            showSaveNote(SaveNote(item: .stop, isSaved: true)) { store.remove(item) }
+        }
+    }
+
+    /// Route focus's star: saves what it shows, or takes away the entry
+    /// saved for this route, direction and stop.
+    func toggleSavedRoute() {
+        guard let item = focus?.savedRoute else { return }
+        let store = favourites
+        if let existing = store.savedEntry(matching: item), let index = store.remove(existing) {
+            showSaveNote(SaveNote(item: .route, isSaved: false)) { store.save(existing, at: index) }
+        } else {
+            store.save(item)
+            showSaveNote(SaveNote(item: .route, isSaved: true)) { store.remove(item) }
+        }
+    }
+
+    /// Undo on the note: puts the star back as it was.
+    func undoSaveNote() {
+        let undo = undoSave
+        clearSaveNote()
+        undo?()
+    }
+
+    /// Shows the note and says it to VoiceOver; it goes after 4 s, or while
+    /// VoiceOver runs, when the screen changes or the star is tapped again.
+    private func showSaveNote(_ note: SaveNote, undo: @escaping () -> Void) {
+        saveNoteTask?.cancel()
+        saveNoteTask = nil
+        saveNote = note
+        undoSave = undo
+        announce(note.text)
+        guard !isVoiceOverRunning() else { return }
+        let clock = clock
+        saveNoteTask = Task { [weak self] in
+            guard (try? await clock.sleep(Self.saveNoteDuration)) != nil else { return }
+            self?.clearSaveNote()
+        }
+    }
+
+    private func clearSaveNote() {
+        saveNoteTask?.cancel()
+        saveNoteTask = nil
+        undoSave = nil
+        if saveNote != nil { saveNote = nil }
+    }
+
     // MARK: - Timeline camera
 
-    /// Leaving the timeline for the stop view or focus: remember the place
-    /// the rows are (or were about to be) for, so coming back resumes a
-    /// fetch for the place the map shows.
+    /// Leaving the timeline or Saved for the stop view or focus: remember
+    /// the place the rows are (or were about to be) for, so coming back
+    /// resumes a fetch for the place the map shows. Saved remembers where
+    /// the map was.
     private func leaveTimeline() {
         let span = settledSpan ?? cameraPosition.region?.span ?? Self.homeSpan
+        if tab == .saved {
+            timelineRegion = MKCoordinateRegion(center: centre, span: span)
+            saved.hide()
+            return
+        }
         timelineRegion = MKCoordinateRegion(center: nearby.pendingCentre ?? nearby.fetchedCentre ?? centre, span: span)
         nearby.pause()
     }
 
     private func returnToTimeline() {
         screen = .timeline
-        nearby.resume()
+        if tab == .saved {
+            saved.show()
+        } else {
+            nearby.resume()
+        }
         if let timelineRegion {
             cameraPosition = .region(timelineRegion)
             search.near = timelineRegion.center
             // A no-op when the rows are for this place; otherwise (opened
             // before the first fetch) the timeline fetches here.
-            nearby.cameraSettled(at: timelineRegion.center)
+            if tab == .saved {
+                nearby.returnPlaceChanged(to: timelineRegion.center)
+            } else {
+                nearby.cameraSettled(at: timelineRegion.center)
+            }
         }
         timelineRegion = nil
     }

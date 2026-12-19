@@ -33,7 +33,8 @@ xcodebuild test -project Turas.xcodeproj -scheme Turas \
   the query string. Update the manifest if any of that changes.
 - UI tests (`-only-testing:TurasUITests`) launch the app with `TURAS_UITEST_STUB=1`, so
   Debug builds answer from `UITestStubServer` and a canned place search (no server or
-  network). `TEST_RUNNER_TURAS_UITEST_LIVE=1 xcodebuild test ...` runs them against the
+  network). Stub runs keep saved items and the last tab in their own defaults suite,
+  emptied at each launch unless `TURAS_UITEST_KEEP_SAVED=1`. `TEST_RUNNER_TURAS_UITEST_LIVE=1 xcodebuild test ...` runs them against the
   real server and MapKit. Set the simulator's location first
   (`xcrun simctl location <id> set 53.3441,-6.2595`); to see the priming card again,
   `xcrun simctl privacy <id> reset location com.turas.Turas`.
@@ -67,7 +68,8 @@ Turas/
                             Stop (Station, StopInfo, StopDepartures, StopTarget),
                             RouteLabelling (shared operatorLabel/headsign(for:) for
                             TransitRoute and RouteSearchResult), MapLayout (pin merging,
-                            names and route stop thinning by the camera's scale)
+                            names and route stop thinning by the camera's scale), Saved
+                            (SavedStop, SavedRouteStop, SavedPlace, SavedList, HomeTab)
   Services/
     TurasServerService      actor; the only HTTP client (x-api-key header)
     StaticDataStore         actor; routes/stops from server -> disk cache -> bundle
@@ -78,13 +80,15 @@ Turas/
     LocationService         @MainActor CLLocationManager wrapper; LocationProviding
     AppClock                now + sleep, injected into the models; ServerClockOffset
                             (server Date header minus device clock) corrects `now`
-    FavouritesStore         @MainActor recents and starred routes (no UI yet)
+    FavouritesStore         @MainActor recents, saved stops and routes (`turas.saved.v1`), last tab
     StationStore            @MainActor Luas and train station lists from /stations, one fetch per mode per session
-  ViewModels/               HomeModel, NearbyModel, SearchModel, StopModel, RouteFocusModel (all @MainActor)
-  Views/Home/               HomeView, DepartureTimeline, SearchResultsView, StopView, RouteFocusView
+  ViewModels/               HomeModel, NearbyModel, SearchModel, StopModel, RouteFocusModel, SavedModel
+                            (all @MainActor)
+  Views/Home/               HomeView, DepartureTimeline, SavedListView, SearchResultsView, StopView,
+                            RouteFocusView
   Views/Components/         RouteBadge, TimeStack, DepartureCard, StopPin (and RouteStopDot),
                             VehicleMarker, CentreMarker, ModeTabs, SearchField, PrimingCard,
-                            StatusBanner
+                            StatusBanner, SaveStar (and SaveNoteView)
 TurasTests/                 XCTest unit tests; Fixtures/ holds the contract JSON;
                             Support/ has ManualClock, waitUntil and the fake sources
 TurasUITests/               XCUITest smoke test (screenshots as attachments); MapShotsTests,
@@ -94,11 +98,13 @@ TurasUITests/               XCUITest smoke test (screenshots as attachments); Ma
 ### Home screen
 
 `HomeModel.screen` is the single source of truth: `.timeline`, `.search`, `.stop(StopTarget)`
-or `.focus(RouteFocusTarget)`.
+or `.focus(RouteFocusTarget)`. Under `.timeline` and `.search`, `HomeModel.tab` (`HomeTab`:
+Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
 
 | State | Map shows | Bottom half | Polling |
 |---|---|---|---|
 | `.timeline` | a fixed centre marker (drawn in `Theme.ink`), a faint circle of the mode's radius (300 m bus, 800 m Luas/train), and pins from `HomeModel.mapPins`: bus stops from `/nearby`'s `stops`, Luas/train stations from `/stations` | mode tabs + rows sorted by first time | `/nearby` 30 s |
+| `.timeline`, tab Saved | the map where it was, no marker or circle; the saved stops as starred pins | Saved tabs + Routes (`DepartureCard`s) and Stops (next two routes) | `/arrivals` per saved route, `/departures` per saved stop, 30 s (`SavedModel`) |
 | `.search` | unchanged | Routes to <query> / Routes / Stops / Places (8 each) | none (250 ms debounce) |
 | `.stop` | the same pins, centred on the stop with its pin highlighted (added if it is not among them); no marker or circle | stop name, "Stop 7602 · 240 m" (the "Stop <code>" part for bus only; Luas and train show just the distance; several bus stops say "4 stops" instead), one row per route, direction and destination with its next 3 times (`StopModel`) | `/departures` 30 s |
 | `.focus` | one direction's bundled shape (line colour, brand for buses, on a casing), its stops on that line, its vehicles, the stop | route, destination, stop, next times, ⇄ | vehicles + arrivals 30 s |
@@ -181,7 +187,7 @@ or `.focus(RouteFocusTarget)`.
   "Allow location" or near me); under an open stop or route it changes where back goes instead
   (`HomeModel.moveTimeline`). MapKit clears the camera position's region on the first pan
   only, so later ones are counted from `mapStartedMoving`. "Showing city centre" shows only
-  within 300 m of it.
+  within 300 m of it, and not on the Saved tab.
 - Route focus opened from a row lists only the arrivals to the row's destination, plus the
   row's own trips (`RouteFocusTarget.rowTrips`), which an older server's mixed rows can send
   elsewhere. It lists everything after ⇄, from search, or when none matches
@@ -202,6 +208,30 @@ or `.focus(RouteFocusTarget)`.
   stop in route focus.
 - Search: when the server gives no answer (`SearchModel.serverFailed`) the list says so with
   Retry; "No matches" means it answered. Queries are cut to 64 characters, the server's limit.
+- Saved (spec: `docs/superpowers/specs/2026-12-19-saved-journeys-design.md`, step 2 built;
+  journeys are step 3): ☆ in the stop view header saves the stop (`SavedStop`: ID, members,
+  mode), ☆ in route focus saves the route, direction, stop and the destinations its times are
+  narrowed to (`RouteFocusModel.savedRoute`; none after ⇄ or from a route search result,
+  which then opens with every trip, `RouteFocusTarget.listsAll`). The route star is filled
+  when any entry has the same route, direction and stop (`FavouritesStore.savedEntry(matching:)`),
+  and tapping it removes that entry. A tap fills the star with "Saved · Undo"
+  (`HomeModel.saveNote`, under the star over the list, read before the rows) and says "Saved"
+  to VoiceOver; the note goes after 4 s, or while VoiceOver runs when the screen changes.
+  Tapping a filled star removes it with "Removed · Undo", which puts it back where it was.
+- The Saved tab is first in `ModeTabs`; the app reopens on the last tab (`FavouritesStore.lastTab`).
+  Saved pauses the timeline (a map move is kept as its return place, fetched when a mode tab
+  shows) and `SavedModel` polls while it shows; a stop or route opened from it says "Back to
+  saved" and back resumes it. Saved stops' pins carry a star on every tab. Edit (or a swipe)
+  reorders and deletes. A saved stop's 404 says it left the timetable and is not asked again.
+- `SavedModel` sends at most 4 requests at once; showing the tab within 10 s of a refresh
+  fetches only new items. Each item keeps its own answer time: one not refreshed for 2 minutes
+  shows "Couldn't refresh" instead of its times, and the tab's banner says it failed only when
+  every item did.
+- `turas.saved.v1` is one JSON document, `{"stops": [...], "routes": [...]}`; a missing key
+  is empty and an entry that does not decode is skipped. A write keeps what this build does
+  not know: other keys, unreadable entries in their places, and unknown fields of the entries
+  it shows (`FavouritesStore.merge`). Journeys can be added as a third key without a
+  migration, and going back to an older build loses nothing.
 - At accessibility type sizes the mode tabs stack icon over label, and times (and the
   stop view's and route focus's titles) move under the text.
 - `testTimeStylesInLightAndDark` attaches the timeline, stop view and route focus in light
