@@ -187,7 +187,7 @@ Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
   "Allow location" or near me); under an open stop or route it changes where back goes instead
   (`HomeModel.moveTimeline`). MapKit clears the camera position's region on the first pan
   only, so later ones are counted from `mapStartedMoving`. "Showing city centre" shows only
-  within 300 m of it.
+  within 300 m of it, and not on the Saved tab.
 - Route focus opened from a row lists only the arrivals to the row's destination, plus the
   row's own trips (`RouteFocusTarget.rowTrips`), which an older server's mixed rows can send
   elsewhere. It lists everything after ⇄, from search, or when none matches

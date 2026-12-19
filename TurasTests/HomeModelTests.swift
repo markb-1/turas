@@ -182,6 +182,11 @@ final class HomeModelTests: XCTestCase {
         XCTAssertEqual(model.locationNote, "Showing city centre")
         XCTAssertFalse(model.showsPrimingCard)
         XCTAssertEqual(location.requests, 0)
+
+        model.selectTab(.saved)
+        XCTAssertNil(model.locationNote, "nothing on Saved depends on the map's place")
+        model.selectTab(.bus)
+        XCTAssertEqual(model.locationNote, "Showing city centre")
     }
 
     func testAlreadyAuthorisedLocatesOnAppear() async {

@@ -192,9 +192,12 @@ final class HomeModel: ObservableObject {
         locationState == .undecided && location.authorizationStatus == .notDetermined && screen == .timeline
     }
 
+    /// "Showing city centre" explains the timeline's place, so Saved (which
+    /// does not follow the map) leaves it out. "Location is off" stays: the
+    /// saved rows' distances need it.
     var locationNote: String? {
         switch locationState {
-        case .cityCentre: return isAtCityCentre ? "Showing city centre" : nil
+        case .cityCentre: return isAtCityCentre && tab != .saved ? "Showing city centre" : nil
         case .off: return "Location is off"
         case .undecided, .located: return nil
         }
