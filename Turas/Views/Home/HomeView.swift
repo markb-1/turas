@@ -10,6 +10,7 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var isInFocus: Bool { model.screen.isFocus }
+    private var isInJourney: Bool { model.screen.isJourney }
 
     /// The stop the stop view is showing (nil while route focus covers it).
     private var stopTarget: StopTarget? { model.screen.stopTarget }
@@ -45,6 +46,11 @@ struct HomeView: View {
         }
         .background(Theme.surface)
         .onAppear { model.onAppear() }
+        .sheet(isPresented: Binding(get: { model.builder != nil }, set: { if !$0 { model.endBuilder() } })) {
+            if let builder = model.builder {
+                JourneyBuilderView(builder: builder, onCancel: model.endBuilder, onSave: model.saveJourney)
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             model.scenePhaseChanged(to: phase)
         }
@@ -108,7 +114,7 @@ struct HomeView: View {
 
     /// Whether search results, the stop view or route focus cover the timeline.
     private var coversTimeline: Bool {
-        showsSearchResults || isInFocus || stopTarget != nil
+        showsSearchResults || isInFocus || stopTarget != nil || isInJourney
     }
 
     /// The timeline is always mounted, so its scroll position survives
@@ -140,9 +146,10 @@ struct HomeView: View {
                 .background(Theme.surface)
             } else if isInFocus, let focus = model.focus {
                 RouteFocusView(focus: focus, onBack: model.closeFocus, onFlip: model.flipFocus,
-                               backLabel: model.stop != nil ? "Back to stop" : backLabel,
+                               backLabel: model.stop != nil ? "Back to stop" : model.journeyId != nil ? "Back to journey" : backLabel,
                                isSaved: model.isFocusSaved, onToggleSave: model.toggleSavedRoute,
-                               saveNote: model.saveNote?.item == .route ? model.saveNote : nil, onUndoSave: model.undoSaveNote)
+                               saveNote: model.saveNote.map { $0.item == .route || $0.item == .journey } == true ? model.saveNote : nil, onUndoSave: model.undoSaveNote,
+                               onThen: model.beginJourneyBuilder)
                 .gesture(
                     DragGesture(minimumDistance: 40)
                         .onEnded { value in
@@ -153,6 +160,19 @@ struct HomeView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Theme.surface)
+            } else if isInJourney, let journey = model.openJourney {
+                JourneyView(journey: journey, saved: model.saved, onBack: model.closeJourney, onSelectLeg: model.openJourneyLeg,
+                            onUpdate: model.favourites.update, onDelete: model.deleteOpenJourney)
+                    .gesture(
+                        DragGesture(minimumDistance: 40)
+                            .onEnded { value in
+                                if value.translation.height > 80 {
+                                    model.closeJourney()
+                                }
+                            }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .background(Theme.surface)
             } else if stopTarget != nil, let stop = model.stop {
                 StopView(stop: stop, onBack: model.closeStop, onSelect: { model.openFocus(departure: $0) },
                          backLabel: backLabel, isSaved: model.isStopSaved, onToggleSave: model.toggleSavedStop,
@@ -195,7 +215,8 @@ struct HomeView: View {
         ModeTabs(selected: model.tab, onSelect: model.selectTab)
             .padding(.horizontal, Theme.gutter)
         if model.tab == .saved {
-            SavedListView(saved: model.saved, onSelectRoute: model.openSavedRoute, onSelectStop: model.openSavedStop)
+            SavedListView(saved: model.saved, onSelectRoute: model.openSavedRoute, onSelectStop: model.openSavedStop,
+                          onSelectJourney: model.openJourney)
         } else {
             DepartureTimeline(
                 nearby: model.nearby,
@@ -245,6 +266,10 @@ private struct HomeMap: View {
 
             if model.screen.isFocus, let focus = model.focus {
                 routeContent(focus)
+            } else if model.screen.isJourney {
+                if let journey = model.journey, let saved = model.openJourney {
+                    journeyContent(journey, saved: saved)
+                }
             } else {
                 if model.showsCentreMarker {
                     // The mode's radius around the marker: what the timeline looks at.
@@ -324,6 +349,36 @@ private struct HomeMap: View {
         }
     }
 
+    /// The journey view: each leg's part of its line (cased, in the line
+    /// colour), the stops where legs start and end, and leg 1's vehicle for
+    /// each way's next connections.
+    @MapContentBuilder
+    private func journeyContent(_ journey: JourneyModel, saved: Journey) -> some MapContent {
+        ForEach(journey.lines) { line in
+            MapPolyline(coordinates: line.coordinates)
+                .stroke(Theme.card, style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
+            MapPolyline(coordinates: line.coordinates)
+                .stroke(Theme.mapLineColor(mode: line.mode, route: line.route), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+        }
+        ForEach(journey.stops, id: \.id) { stop in
+            Annotation(stop.name, coordinate: stop.coordinate, anchor: .center) {
+                StopPin(name: stop.name, showsLabel: (metresPerPoint ?? 0) < 8, isHighlighted: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(AccessibilityText.stop(name: stop.name))
+            }
+            .annotationTitles(.hidden)
+        }
+        let trips = model.plannedFirstTrips(saved)
+        ForEach(journey.vehicles(onTrips: trips)) { vehicle in
+            Annotation(vehicle.routeId, coordinate: vehicle.coordinate, anchor: .center) {
+                VehicleMarker(mode: vehicle.mode, route: vehicle.routeId, bearing: vehicle.bearing)
+                    .accessibilityLabel(AccessibilityText.vehicle(mode: vehicle.mode, routeId: vehicle.routeId, bearing: vehicle.bearing))
+                    .accessibilityIdentifier("map.vehicle.\(vehicle.id)")
+            }
+            .annotationTitles(.hidden)
+        }
+    }
+
     /// A stop pin: tapping it opens the stop view (or switches it to this
     /// stop). A dot for several stops zooms in until they come apart.
     private func pinAnnotation(_ group: MapLayout.PinGroup) -> some MapContent {
@@ -356,6 +411,11 @@ private extension HomeModel.Screen {
         return false
     }
 
+    var isJourney: Bool {
+        if case .journey = self { return true }
+        return false
+    }
+
     /// The stop the stop view is showing (nil while route focus covers it).
     var stopTarget: StopTarget? {
         if case .stop(let target) = self { return target }
@@ -364,6 +424,6 @@ private extension HomeModel.Screen {
 
     /// The map shows the timeline's surroundings: marker, circle, near me.
     var mapFollowsTimeline: Bool {
-        !isFocus && stopTarget == nil
+        !isFocus && stopTarget == nil && !isJourney
     }
 }

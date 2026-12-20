@@ -248,6 +248,23 @@ final class RouteFocusModel: ObservableObject {
                               destinations: destinations)
     }
 
+    /// The stops after the open one, in order: where a journey's leg from
+    /// here can end ("Then…").
+    var stopsAfterHighlighted: [RouteStop] {
+        guard let stop = highlightedStop, let index = stops.firstIndex(where: { $0.id == stop.id }) else { return [] }
+        return Array(stops[(index + 1)...])
+    }
+
+    /// The first leg of a journey from here, waiting for where it ends: this
+    /// route, direction and stop. A bus keeps the destinations its times are
+    /// narrowed to; a Luas or train leg every destination (the server lists
+    /// only trips that reach the stop chosen). Nil until there is a stop.
+    var journeyStart: JourneyBuilderModel.PendingLeg? {
+        guard let saved = savedRoute else { return nil }
+        return JourneyBuilderModel.PendingLeg(route: route, mode: mode, direction: direction,
+                                              destinations: mode == .bus ? saved.destinations : [], from: saved.stop)
+    }
+
     /// The vehicles to draw, by the same rule as the times: opened from a
     /// row, those going to its destination (or not saying), and those on a
     /// listed trip; no Howth trains on a Malahide map. Every one when the

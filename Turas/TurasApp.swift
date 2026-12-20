@@ -163,6 +163,12 @@ final class AppDependencies {
             )
         }, makeStop: { target, userLocation in
             StopModel(target: target, userLocation: userLocation, source: serverService, clock: clock)
+        }, makeJourney: { journey in
+            JourneyModel(journey: journey, shapes: routeShapeService, source: serverService, clock: clock)
+        }, makeBuilder: { [favourites] start, stopsAfter in
+            JourneyBuilderModel(start: start, stopsAfter: stopsAfter, nearby: serverService,
+                                loadStops: { route, direction in await staticData.stops(for: route, direction: direction) },
+                                stations: stations, store: favourites)
         })
     }
 }

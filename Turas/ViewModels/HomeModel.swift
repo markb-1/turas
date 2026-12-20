@@ -22,6 +22,8 @@ final class HomeModel: ObservableObject {
         case search
         case stop(StopTarget)
         case focus(RouteFocusTarget)
+        /// A saved journey's next connections (by journey ID).
+        case journey(String)
     }
 
     enum LocationState: Equatable {
@@ -49,6 +51,10 @@ final class HomeModel: ObservableObject {
     /// Makes the stop view's model for a stop and the user's location
     /// (nil without authorisation).
     typealias StopFactory = @MainActor (StopTarget, CLLocationCoordinate2D?) -> StopModel
+    /// Makes the journey view's map model.
+    typealias JourneyFactory = @MainActor (Journey) -> JourneyModel
+    /// Makes "Then…"'s model from route focus's first leg and its stops after the open one.
+    typealias BuilderFactory = @MainActor (JourneyBuilderModel.PendingLeg, [RouteStop]) -> JourneyBuilderModel
     /// Re-fetches stale route lists (StaticDataStore.refreshRoutesIfStale).
     typealias RouteRefresh = @Sendable () async -> Void
 
@@ -85,6 +91,13 @@ final class HomeModel: ObservableObject {
     /// The stop view's model. It stays while route focus is open over the
     /// stop view, which is how closing focus knows to return there.
     @Published private(set) var stop: StopModel?
+    /// The journey view's map. It stays while route focus is open over the
+    /// journey view, which is how closing focus knows to return there.
+    @Published private(set) var journey: JourneyModel?
+    /// The journey view's journey. It stays while route focus is open over it.
+    @Published private(set) var journeyId: String?
+    /// "Then…" while it is open over route focus.
+    @Published private(set) var builder: JourneyBuilderModel?
 
     let nearby: NearbyModel
     let search: SearchModel
@@ -94,7 +107,7 @@ final class HomeModel: ObservableObject {
 
     /// What a star just did, shown with Undo for a few seconds.
     struct SaveNote: Equatable {
-        enum Item { case stop, route }
+        enum Item { case stop, route, journey }
         let item: Item
         /// Saved, or taken away.
         let isSaved: Bool
@@ -117,6 +130,12 @@ final class HomeModel: ObservableObject {
     private let location: LocationProviding
     private let makeFocus: FocusFactory
     private let makeStop: StopFactory
+    private let makeJourney: JourneyFactory?
+    private let makeBuilder: BuilderFactory?
+    /// Where the journey view's camera goes back to from route focus.
+    private var journeyRegion: MKCoordinateRegion?
+    private var journeyCancellable: AnyCancellable?
+    private var builderCancellable: AnyCancellable?
     private let refreshRoutes: RouteRefresh?
     private var routeRefreshTask: Task<Void, Never>?
     /// The span the camera last settled at, when the view reports it. Once
@@ -150,7 +169,9 @@ final class HomeModel: ObservableObject {
         isVoiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
         refreshRoutes: RouteRefresh? = nil,
         makeFocus: @escaping FocusFactory,
-        makeStop: @escaping StopFactory
+        makeStop: @escaping StopFactory,
+        makeJourney: JourneyFactory? = nil,
+        makeBuilder: BuilderFactory? = nil
     ) {
         self.nearby = nearby
         self.search = search
@@ -162,6 +183,8 @@ final class HomeModel: ObservableObject {
         self.location = location
         self.makeFocus = makeFocus
         self.makeStop = makeStop
+        self.makeJourney = makeJourney
+        self.makeBuilder = makeBuilder
         self.refreshRoutes = refreshRoutes
         self.tab = saved.store.lastTab
         // Views observe this model; forward the children's changes.
@@ -312,9 +335,12 @@ final class HomeModel: ObservableObject {
         }
         focus?.scenePhaseChanged(to: phase)
         stop?.scenePhaseChanged(to: phase)
+        journey?.scenePhaseChanged(to: phase)
         switch screen {
         case .focus, .stop:
             return // The timeline stays paused under them.
+        case .journey:
+            saved.scenePhaseChanged(to: phase) // the journey's times
         case .timeline, .search:
             if tab == .saved {
                 saved.scenePhaseChanged(to: phase)
@@ -353,6 +379,7 @@ final class HomeModel: ObservableObject {
     func mapCameraSettled(centre: CLLocationCoordinate2D, span: MKCoordinateSpan? = nil) {
         self.centre = centre
         if case .focus = screen { return }
+        if case .journey = screen { return }
         if let span {
             settledSpan = span
         }
@@ -511,10 +538,13 @@ final class HomeModel: ObservableObject {
     func beginSearch() {
         if case .search = screen { return }
         if case .focus = screen {
-            closeFocus() // lands on the stop view when focus came from it
+            closeFocus() // lands on the stop view or journey when focus came from it
         }
         if case .stop = screen {
             closeStop()
+        }
+        if case .journey = screen {
+            closeJourney()
         }
         screen = .search
     }
@@ -573,6 +603,10 @@ final class HomeModel: ObservableObject {
     /// it; the same stop (ID and mode: search and pins can differ in name
     /// and coordinates) is a no-op.
     func openStop(_ target: StopTarget, span: MKCoordinateSpan? = nil) {
+        if journeyId != nil {
+            // Not reachable from the journey view's map; keeps the state machine total.
+            closeJourney()
+        }
         if case .search = screen {
             search.clear()
         }
@@ -633,12 +667,17 @@ final class HomeModel: ObservableObject {
     }
 
     private func openFocus(_ target: RouteFocusTarget, centre focusCentre: CLLocationCoordinate2D) {
+        endBuilder()
         if let focus {
             // Replacing a focus: whatever is saved beneath it still stands.
             focus.stop()
         } else if let stop {
             // Focus over the stop view: the stop waits, the timeline is already paused.
             stop.pause()
+        } else if journeyId != nil {
+            // Focus over the journey view: its times wait, its camera is kept.
+            saved.hide()
+            journey?.pause()
         } else {
             leaveTimeline()
         }
@@ -673,13 +712,113 @@ final class HomeModel: ObservableObject {
             stop.resume()
             return
         }
+        if let journeyId {
+            screen = .journey(journeyId)
+            if let journeyRegion { cameraPosition = .region(journeyRegion) }
+            saved.show()
+            journey?.resume()
+            return
+        }
         returnToTimeline()
     }
 
     private func endFocus() {
+        endBuilder()
         focus?.stop()
         focusCancellable = nil
         focus = nil
+    }
+
+    // MARK: - Journeys
+
+    /// The journey shown, as saved now (an edit shows at once); nil when
+    /// none is open or it was deleted.
+    var openJourney: Journey? {
+        journeyId.flatMap(favourites.journey(id:))
+    }
+
+    /// A journey card: its next connections, the Saved tab's times polling
+    /// on beneath, the map framing its legs.
+    func openJourney(_ journey: Journey) {
+        guard screen == .timeline, tab == .saved, journeyId == nil else { return }
+        let span = settledSpan ?? cameraPosition.region?.span ?? Self.homeSpan
+        timelineRegion = MKCoordinateRegion(center: centre, span: span)
+        journeyId = journey.id
+        screen = .journey(journey.id)
+        guard let makeJourney else { return }
+        let model = makeJourney(journey)
+        journeyCancellable = model.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        self.journey = model
+        focusMoves = mapMoves
+        model.onRegion = { [weak self, weak model] region in
+            guard let self, let model, self.journey === model else { return }
+            self.journeyRegion = region
+            if self.mapMoves == self.focusMoves, case .journey = self.screen {
+                self.cameraPosition = .region(region)
+            }
+        }
+        Task { await model.start() }
+    }
+
+    /// Back from the journey view (and route focus over it): Saved, as it was.
+    func closeJourney() {
+        guard journeyId != nil else { return }
+        endFocus()
+        journey?.stop()
+        journey = nil
+        journeyId = nil
+        journeyCancellable = nil
+        journeyRegion = nil
+        returnToTimeline()
+    }
+
+    /// The journey view's Edit: delete the journey and go back to Saved.
+    func deleteOpenJourney() {
+        guard let journey = openJourney else { return }
+        closeJourney()
+        favourites.remove(journey)
+    }
+
+    /// Leg 1's trips of the connections the journey view shows (its map's vehicles).
+    func plannedFirstTrips(_ journey: Journey) -> Set<String> {
+        let plan = saved.plan(journey, now: saved.now())
+        return Set(plan.ways.flatMap { $0.connections.prefix(JourneyView.connectionsPerWay) }.compactMap { $0.rides.first?.tripId })
+    }
+
+    /// A leg in the journey view: route focus for it, back returning to the journey.
+    func openJourneyLeg(_ leg: Journey.Leg) {
+        guard case .journey = screen else { return }
+        openFocus(leg.focusTarget, centre: leg.from.coordinate)
+    }
+
+    // MARK: - Then…
+
+    /// "Then…" in route focus: start a journey from its route and stop.
+    func beginJourneyBuilder() {
+        guard let focus, let start = focus.journeyStart, let makeBuilder else { return }
+        let model = makeBuilder(start, focus.stopsAfterHighlighted)
+        builderCancellable = model.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        builder = model
+    }
+
+    /// The builder closed without saving.
+    func endBuilder() {
+        builder = nil
+        builderCancellable = nil
+    }
+
+    /// Saves what the builder chose and says so, with Undo.
+    func saveJourney() {
+        guard let builder else { return }
+        let before = favourites.saved.journeys
+        guard let journey = builder.save() else { return }
+        endBuilder()
+        let store = favourites
+        if let old = before.first(where: { $0.id == journey.id }) {
+            showSaveNote(SaveNote(item: .journey, isSaved: true)) { store.update(old) }
+        } else {
+            showSaveNote(SaveNote(item: .journey, isSaved: true)) { store.remove(journey) }
+        }
     }
 
     // MARK: - Saved

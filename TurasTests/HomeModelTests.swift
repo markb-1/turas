@@ -133,6 +133,12 @@ final class HomeModelTests: XCTestCase {
                                    staticData: store, shapes: RouteShapeService(shapes: shapes), clock: clock.appClock, headsignLookup: [:])
         }, makeStop: { target, userLocation in
             StopModel(target: target, userLocation: userLocation, source: stopSource, clock: clock.appClock)
+        }, makeJourney: { journey in
+            JourneyModel(journey: journey, shapes: RouteShapeService(shapes: shapes), source: focusSource, clock: clock.appClock)
+        }, makeBuilder: { [favourites, nearbySource] start, stopsAfter in
+            JourneyBuilderModel(start: start, stopsAfter: stopsAfter, nearby: nearbySource,
+                                loadStops: { route, direction in await store.stops(for: route, direction: direction) },
+                                stations: stations, store: favourites)
         })
     }
 
@@ -1552,5 +1558,107 @@ final class HomeModelTests: XCTestCase {
         XCTAssertEqual(model.saveNote?.text, "Removed")
         model.undoSaveNote()
         XCTAssertEqual(favourites.saved.routes.map(\.destinations), [["Ongar"]], "Undo puts back the run that was saved")
+    }
+
+    // MARK: - Journeys
+
+    func testAJourneyCardOpensTheJourneyViewAndBackIsSaved() async {
+        favourites.save(JourneySamples.toStephensGreen)
+        favourites.lastTab = .saved
+        let model = makeModel()
+        model.onAppear()
+        model.mapCameraSettled(centre: collegeGreen)
+        await waitUntil { model.saved.lastUpdated != nil }
+
+        model.openJourney(JourneySamples.toStephensGreen)
+        XCTAssertEqual(model.screen, .journey("J"))
+        XCTAssertEqual(model.openJourney?.name, "To St. Stephen's Green")
+        XCTAssertNotNil(model.journey)
+        XCTAssertFalse(model.showsCentreMarker)
+        await waitUntil("the map frames the legs") { self.centre(of: model.cameraPosition).map { abs($0.latitude - 53.31) < 0.03 } == true }
+
+        model.mapCameraSettled(centre: JourneySamples.dundrum.coordinate)
+        XCTAssertEqual(model.search.near?.latitude ?? 0, collegeGreen.latitude, accuracy: 1e-6, "the journey's camera is not the timeline's place")
+
+        model.closeJourney()
+        XCTAssertEqual(model.screen, .timeline)
+        XCTAssertEqual(model.tab, .saved)
+        XCTAssertNil(model.journey)
+        XCTAssertNil(model.journeyId)
+        assertCentre(model.cameraPosition, is: collegeGreen, "Saved's camera comes back")
+    }
+
+    func testALegOpensRouteFocusAndBackReturnsToTheJourney() async {
+        favourites.save(JourneySamples.toStephensGreen)
+        favourites.lastTab = .saved
+        let model = makeModel()
+        model.onAppear()
+        model.openJourney(JourneySamples.toStephensGreen)
+
+        model.openJourneyLeg(JourneySamples.fourteen)
+        guard case .focus(let target) = model.screen else { return XCTFail("expected route focus") }
+        XCTAssertEqual(target.route, RouteRef(name: "14", agencyId: "1"))
+        XCTAssertEqual(target.stop?.id, JourneySamples.ballinteer.id)
+        XCTAssertEqual(target.narrowedTo, ["Dundrum Luas"])
+        XCTAssertNotNil(model.journey, "the journey waits under focus")
+
+        model.closeFocus()
+        XCTAssertEqual(model.screen, .journey("J"))
+        XCTAssertNil(model.focus)
+
+        model.openJourneyLeg(JourneySamples.greenFromDundrum)
+        model.beginSearch()
+        XCTAssertEqual(model.screen, .search, "search closes focus and the journey under it")
+        XCTAssertNil(model.journeyId)
+    }
+
+    func testDeletingTheOpenJourneyGoesBackToSaved() {
+        favourites.save(JourneySamples.toStephensGreen)
+        favourites.lastTab = .saved
+        let model = makeModel()
+        model.onAppear()
+        model.openJourney(JourneySamples.toStephensGreen)
+        var renamed = JourneySamples.toStephensGreen
+        renamed.name = "Work"
+        favourites.update(renamed)
+        XCTAssertEqual(model.openJourney?.name, "Work", "an edit shows at once")
+
+        model.deleteOpenJourney()
+        XCTAssertEqual(model.screen, .timeline)
+        XCTAssertTrue(favourites.saved.journeys.isEmpty)
+    }
+
+    func testAJourneyOpensOnlyFromSaved() {
+        let model = makeModel()
+        model.openJourney(JourneySamples.toStephensGreen)
+        XCTAssertEqual(model.screen, .timeline, "the Bus tab has no journeys")
+    }
+
+    func testThenBuildsAJourneyFromRouteFocusAndSavesWithUndo() async throws {
+        let model = makeModel(staticSource: CollegeGreenStopsSource())
+        await loadTimeline(model)
+        model.openFocus(departure: model.nearby.departures[0]) // 39A to Ongar at College Green
+        await waitUntil { model.focus?.isLoading == false }
+        XCTAssertEqual(model.focus?.stopsAfterHighlighted.map(\.id), [StopsSource.stop.id])
+
+        model.beginJourneyBuilder()
+        let builder = try XCTUnwrap(model.builder)
+        XCTAssertEqual(builder.step, .getOff)
+        XCTAssertEqual(builder.pending?.route, RouteRef(name: "39A", agencyId: "1"))
+        XCTAssertEqual(builder.pending?.destinations, ["Ongar"], "a bus keeps the row's run")
+
+        await builder.getOff(at: builder.stopChoices[0])
+        XCTAssertEqual(builder.step, .thenTake)
+        await waitUntil { !builder.isLoading }
+        // The fake answers College Green's rows wherever it is asked: none within 400 m of Ongar.
+        XCTAssertTrue(builder.routeChoices.isEmpty)
+        builder.back()
+        XCTAssertEqual(builder.step, .getOff)
+        XCTAssertTrue(builder.legs.isEmpty)
+
+        model.endBuilder()
+        XCTAssertNil(model.builder)
+        model.closeFocus()
+        XCTAssertNil(model.builder)
     }
 }

@@ -16,6 +16,8 @@ struct RouteFocusView: View {
     /// "Saved · Undo" after the star is tapped.
     var saveNote: HomeModel.SaveNote? = nil
     var onUndoSave: () -> Void = {}
+    /// "Then…": join this route to the next into a journey; nil hides it.
+    var onThen: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -23,6 +25,10 @@ struct RouteFocusView: View {
         VStack(alignment: .leading, spacing: Theme.cardSpacing) {
             header
                 .padding(.horizontal, Theme.gutter)
+            if let onThen, focus.journeyStart != nil, !focus.stopsAfterHighlighted.isEmpty {
+                thenButton(onThen)
+                    .padding(.horizontal, Theme.gutter)
+            }
             // The note is the stack's own child, not an overlay: VoiceOver
             // would take an overlay as part of the scroll view and miss Undo.
             // First, so VoiceOver reaches it before the rows; drawn on top.
@@ -65,6 +71,21 @@ struct RouteFocusView: View {
             }
             if typeSize.isAccessibilitySize { titles }
         }
+    }
+
+    private func thenButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label("Then…", systemImage: "arrow.turn.down.right")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.brand)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(minHeight: 44)
+                .background(Theme.card, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Joins this route to the one you change to, as a saved journey")
+        .accessibilityIdentifier("focus.then")
     }
 
     private var backButton: some View {
