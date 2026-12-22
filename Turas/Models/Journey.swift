@@ -21,7 +21,7 @@ struct Journey: Codable, Hashable, Identifiable, Sendable {
         let legs: [Leg]
         /// Seconds to walk from leg i's stop to leg i + 1's: one fewer than legs.
         var walks: [Int]
-        /// Seconds from home (or wherever the user starts) to leg 1's stop,
+        /// Seconds from where the user starts to leg 1's stop,
         /// used when the user's location is unknown or over 2 km away.
         var walkToStart: Int?
 

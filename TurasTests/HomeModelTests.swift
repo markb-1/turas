@@ -1628,6 +1628,66 @@ final class HomeModelTests: XCTestCase {
         XCTAssertTrue(favourites.saved.journeys.isEmpty)
     }
 
+    func testDeletingEveryWayClosesTheJourneyView() {
+        favourites.save(JourneySamples.toStephensGreen)
+        favourites.lastTab = .saved
+        let model = makeModel()
+        model.onAppear()
+        model.openJourney(JourneySamples.toStephensGreen)
+        var edited = JourneySamples.toStephensGreen
+        edited.ways = []
+        model.updateOpenJourney(edited)
+        XCTAssertEqual(model.screen, .timeline, "not a journey view with nothing in it")
+        XCTAssertNil(model.journeyId)
+        XCTAssertTrue(favourites.saved.journeys.isEmpty)
+    }
+
+    func testDeletingAWayTakesItOffTheMap() async {
+        favourites.save(JourneySamples.toStephensGreen)
+        favourites.lastTab = .saved
+        let model = makeModel()
+        model.onAppear()
+        model.openJourney(JourneySamples.toStephensGreen)
+        await waitUntil { model.journey?.lines.count == 4 }
+        var edited = JourneySamples.toStephensGreen
+        edited.ways.remove(at: 1)
+        model.updateOpenJourney(edited)
+        XCTAssertEqual(model.openJourney?.ways.map(\.id), ["A"])
+        await waitUntil { model.journey?.lines.count == 2 }
+        XCTAssertEqual(model.journey?.lines.map(\.route), ["14", "Green"])
+        XCTAssertEqual(model.journey?.stops.contains(JourneySamples.balally), false)
+    }
+
+    func testRenamingWhileTheMapLoadsStillDrawsIt() async {
+        let model = JourneyModel(journey: JourneySamples.toStephensGreen, shapes: RouteShapeService(shapes: [:]), source: focusSource, clock: clock.appClock)
+        let starting = Task { await model.start() }
+        await Task.yield() // the lines are loading
+        var renamed = JourneySamples.toStephensGreen
+        renamed.name = "Work"
+        await model.update(renamed)
+        await starting.value
+        XCTAssertEqual(model.lines.count, 4)
+        model.stop()
+    }
+
+    func testACoveredJourneyDoesNotPollVehiclesAfterTheBackground() async {
+        favourites.save(JourneySamples.toStephensGreen)
+        favourites.lastTab = .saved
+        let model = makeModel()
+        model.onAppear()
+        model.openJourney(JourneySamples.toStephensGreen)
+        await waitUntil { self.focusSource.vehicleFetchCount == 1 }
+        model.openJourneyLeg(JourneySamples.fourteen)
+        await waitUntil { self.focusSource.vehicleFetchCount == 2 && model.focus?.isLoading == false } // route focus's own
+        model.scenePhaseChanged(to: .background)
+        model.scenePhaseChanged(to: .active)
+        await waitUntil { self.focusSource.vehicleFetchCount >= 3 }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(focusSource.vehicleFetchCount, 3, "route focus asks once; the journey under it waits")
+        model.closeFocus()
+        await waitUntil { self.focusSource.vehicleFetchCount == 4 }
+    }
+
     func testAJourneyOpensOnlyFromSaved() {
         let model = makeModel()
         model.openJourney(JourneySamples.toStephensGreen)

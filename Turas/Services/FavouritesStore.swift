@@ -245,7 +245,8 @@ final class FavouritesStore: ObservableObject {
     }
 
     /// `ours` over `theirs`: objects in both merge, as do the objects of two
-    /// lists matched by their "id" (a journey's ways); anything else is ours.
+    /// lists matched by their "id" (a journey's ways), or by place when they
+    /// are the same legs (a way's never change); anything else is ours.
     private nonisolated static func deepMerge(_ ours: [String: Any], over theirs: [String: Any]) -> [String: Any] {
         theirs.merging(ours) { old, new in
             if let old = old as? [String: Any], let new = new as? [String: Any] {
@@ -255,8 +256,19 @@ final class FavouritesStore: ObservableObject {
                 let byId = Dictionary(old.compactMap { item in (item["id"] as? String).map { ($0, item) } }) { first, _ in first }
                 return new.map { item in deepMerge(item, over: byId[item["id"] as? String ?? ""] ?? [:]) }
             }
+            if let old = old as? [[String: Any]], let new = new as? [[String: Any]], old.count == new.count,
+               zip(old, new).allSatisfy(isSameLeg) {
+                return zip(new, old).map { deepMerge($0, over: $1) }
+            }
             return new
         }
+    }
+
+    /// Two stored legs between the same stops (legs have no ID of their own).
+    private nonisolated static func isSameLeg(_ a: [String: Any], _ b: [String: Any]) -> Bool {
+        func stop(_ leg: [String: Any], _ end: String) -> String? { (leg[end] as? [String: Any])?["id"] as? String }
+        guard let from = stop(a, "from"), let to = stop(a, "to") else { return false }
+        return from == stop(b, "from") && to == stop(b, "to")
     }
 
     private static func load(_ key: String, from defaults: UserDefaults) -> [SavedRoute] {

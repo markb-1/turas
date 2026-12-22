@@ -192,18 +192,21 @@ for each ride r1 of leg 1 (not cancelled, leaveBy = r1.depart − walkToStart �
     missed = last ride of leg 2 departing in [ready − 3 min, ready)
     after  = the ride of leg 2 after r2 (the fallback)
     slack  = r2.depart − ready; repeat for leg 3 from r2.arrive
-drop a connection when a later r1 reaches the same last ride (leave later, same result)
+drop a connection when a later r1 reaches the same last ride, no less certain and with no worse a
+    verdict (leave later, same result); of two tight ones keep the one with more slack
 ```
 
 - **Need (spare time a change wants)** from leg 1's arrival source and how far ahead it is, rounded up
   from the measured p90: live under 3 min out 2 min, 3-7 → 3, 7-12 → 4, 12-20 → 6, beyond 20 → 6;
   realtime without a vehicle +1 min; timetable or untracked 6. One table, unit tested, tunable from
   `/accuracy` later. Hysteresis: a change marked tight stays tight until slack clears need by 30 s.
-- **Verdicts:** `✓ N min to change` when slack ≥ need; `Tight · N min · else HH:MM` (amber,
+- **Verdicts:** `✓ N min to change` when slack ≥ need; `Tight · N min · else the HH:MM tram` (amber,
   `Theme.late`) when 0 ≤ slack < need, always with the fallback's departure; `misses the 21:54` when
-  `missed` exists. Cancelled rides never pair; an untracked leg-1 ride says "No bus reporting" and the
-  next connection is shown too.
-- **Best (✓):** earliest arrival among non-tight connections; ties within 2 min go to fewer tight or
+  `missed` exists. Cancelled rides never pair; an untracked bus or train
+  leg says "No bus reporting", a timetable-only one "bus not tracked yet", and neither is ticked while
+  a tracked option exists. A tight change says why when its minutes do not show it.
+- **Best (✓):** earliest arrival among non-tight, tracked connections (untracked only when there is
+  no other); ties within 2 min go to fewer tight or
   timetable-only legs, then the later leave. A tight connection that arrives earlier stays above it,
   marked, with its fallback's arrival, so the cost of the gamble shows.
 - **Leave:** `leaveBy` uses the walk from the user's location to leg 1's stop when authorised and

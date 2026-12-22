@@ -275,22 +275,33 @@ Cancelled rides never pair. A change's spare time (slack) is judged against `nee
 the arriving ride's source and how far off its arrival is, live under 3 min 2 min, 3-7 3,
 7-12 4, beyond 6; realtime +1; timetable or untracked 6; after a tram (trams keep time)
 3 for a forecast one, 4 for a timetable one past the forecast. Under it the change is tight,
-and stays tight until slack clears need by 30 s (the tight set goes back in each run). A
+and stays tight until slack clears need by 30 s (the tight set goes back in each run; a tram
+is known by its time, within 90 s, as forecast trip IDs are ordinals that move up). A
 change names the ride it just misses (leaving in the 3 min before ready) and its
 fallback (the next ride); a tight connection carries the arrival via that fallback. A
-later leave reaching the same last ride replaces an earlier one unless it is tight and
-the earlier is not. Best: the earliest arrival among judged, non-tight connections, ties
-within 2 min to fewer timetable-only legs, then the later leave. Data over 2 min old
-keeps its times and loses its verdicts.
+later leave reaching the same last ride replaces an earlier one only if it is no less
+certain (`uncertainLegs`) and its verdict no worse; of two tight ones the one with more
+slack stays, and when one is surer and the other roomier both show. A bus or train leg that
+is untracked or timetable-only says so ("no bus reporting", "bus not tracked yet") and is
+never sure (`isSure`: no tick in its verdict). Best: the earliest arrival among sure
+connections, else among judged, non-tight ones, ties within 2 min to fewer timetable-only
+legs, then the later leave. A tight change says why when its minutes do not
+(`TightReason`) and names its fallback ("else the 11:53 tram") or that there is none. Data
+over 2 min old (a way's oldest leg, `WayPlan.staleSince`) keeps its times, muted and
+without countdown or live dot, loses its verdicts and says "Couldn't refresh · updated N
+min ago".
 
 - Journeys sit first in the Saved tab (`JourneyCard`): per way its best connection (leave
   time, legs with times, arrival, verdict) and a bar on a time axis shared by the card's
   ways (walks dashed, waits grey, rides in the line's colour; text only at accessibility
-  sizes). A way with no connection says why (`EmptyReason`: waiting for times, "not served
-  today", or no rides on a leg with its next departure).
+  sizes). A way with no connection says why (`EmptyReason`: loading, a stop no longer in the
+  timetable, no rides with the next departure, too late to catch the last one, cancelled,
+  or a server without journeys).
 - `SavedModel` asks `/rides` once per distinct leg (`Journey.Leg.key`; two ways sharing a
-  leg share the request) in the same queue as stops and routes, 4 at once. A 404 means the
-  leg left the timetable and is not asked again. The planner keeps each journey's tight
+  leg share the request) in the same queue as stops and routes, 4 at once. A 404 with the
+  server's `{"error": ...}` means the leg left the timetable and is not asked again; any
+  other 404 is a server from before `/rides` (`TurasServerError.needsServerUpdate`):
+  "Journeys need a server update", asked again on each refresh. The planner keeps each journey's tight
   set from run to run.
 - A card opens the journey view (`HomeModel.screen = .journey(id)`, "Back to saved"): 3
   connections per way, ordered by arrival, the best ticked; a tight one says what it misses
@@ -300,9 +311,9 @@ keeps its times and loses its verdicts.
   last way deleted deletes it). The Saved tab keeps polling under the journey view.
 - Then… (route focus, when the open stop has stops after it) builds a way
   (`JourneyBuilderModel`, a sheet over the map): where do you get off (the stops after the
-  open one), then take (every mode's `/nearby` within 400 m of that stop, and a Luas or
-  train station of another mode within 400 m; not the route just ridden; saved routes
-  first), get off again, then save, or Then… once more for a third leg. A way that ends
+  open one), then take (`/nearby` for every mode around that stop: buses within its 300 m, trams
+  and trains within 400 m of its 800 m, leaving in the next 90 min; not the route just
+  ridden; saved routes first), get off again, then save, or Then… once more for a third leg. A way that ends
   within 400 m of a saved journey's can join it as another way. Walks default to
   distance × 1.3 at 1.2 m/s plus a minute. A bus leg keeps the row's destination; Luas and
   train legs keep none.

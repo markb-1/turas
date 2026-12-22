@@ -95,6 +95,21 @@ final class JourneySmokeTests: XCTestCase {
                        "not the 14 to Dundrum Luas")
     }
 
+    func testDeletingEveryWayGoesBackToSaved() {
+        app.launchEnvironment["TURAS_UITEST_JOURNEYS"] = "1"
+        launch()
+        openStubJourney()
+        tap("journey.edit")
+        for _ in 0..<2 {
+            let delete = app.buttons["Delete this way"].firstMatch
+            XCTAssertTrue(delete.waitForExistence(timeout: timeout))
+            delete.tap()
+        }
+        tap("journey.edit.done")
+        XCTAssertTrue(element("saved.empty").waitForExistence(timeout: timeout), "the journey went, and its view with it")
+        XCTAssertTrue(app.buttons["home.tab.bus"].isHittable)
+    }
+
     func testTheJourneyListScrollsAtTheLargestTextSize() {
         app.launchEnvironment["TURAS_UITEST_JOURNEYS"] = "1"
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]

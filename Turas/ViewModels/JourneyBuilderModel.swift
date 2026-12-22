@@ -7,8 +7,8 @@ import os
 /// a leg at a time, into a saved journey (or another way to one).
 ///
 /// Where do you get off? (the leg's stops after the boarding one), then
-/// take… (what leaves within 400 m of that stop, every mode, saved routes
-/// first), and again for a third leg; then save under a name. No planner:
+/// take… (the buses leaving within 300 m of that stop and the trams and
+/// trains within 400 m, in the next 90 minutes, saved routes first), and again for a third leg; then save under a name. No planner:
 /// only what the user picks.
 @MainActor
 final class JourneyBuilderModel: ObservableObject {
@@ -55,6 +55,8 @@ final class JourneyBuilderModel: ObservableObject {
     /// A change happens within this of the stop left.
     nonisolated static let changeRadius: Double = 400
     nonisolated static let maxLegs = 3
+    /// What `/nearby` searches: buses within 300 m, and `changeRadius` of its 800 m for the rest.
+    nonisolated static let nothingFound = "Nothing leaving in the next 90 min: no buses within 300 m, no trams or trains within 400 m."
 
     @Published private(set) var step: Step = .getOff
     /// The legs chosen so far, each with where it is left.
@@ -75,6 +77,8 @@ final class JourneyBuilderModel: ObservableObject {
     private let store: FavouritesStore
     private var history: [(Step, [Journey.Leg], PendingLeg?, [StopChoice], [RouteChoice])] = []
     private var cancellables: Set<AnyCancellable> = []
+    /// Counts the loads begun or left behind: an answer to an earlier one is dropped.
+    private var load = 0
 
     private static let logger = Logger(subsystem: "com.turas", category: "JourneyBuilderModel")
 
@@ -159,13 +163,12 @@ final class JourneyBuilderModel: ObservableObject {
         await loadRoutes(near: last)
     }
 
-    /// Loads the routes leaving within 400 m of `place`: one /nearby per
-    /// mode, at most 3 at once. A mode that fails is left out; all failing
-    /// says so (Retry).
+    /// Loads the routes leaving near `place`: one /nearby per mode, at once.
+    /// A mode that fails is left out; with nothing from the others that is
+    /// a failure (Retry), not "nothing leaving".
     func loadRoutes(near place: SavedPlace) async {
-        isLoading = true
+        let load = beginLoad()
         failure = nil
-        defer { isLoading = false }
         let source = nearby
         let results = await withTaskGroup(of: (TransportMode, Result<NearbyResponse, Error>).self) { group in
             for mode in TransportMode.allCases {
@@ -177,6 +180,8 @@ final class JourneyBuilderModel: ObservableObject {
             for await result in group { results.append(result) }
             return results
         }
+        guard load == self.load else { return }
+        isLoading = false
         var choices: [RouteChoice] = []
         var errors: [Error] = []
         for (mode, result) in results {
@@ -193,7 +198,7 @@ final class JourneyBuilderModel: ObservableObject {
                 errors.append(error)
             }
         }
-        if choices.isEmpty, errors.count == results.count, let error = errors.first {
+        if choices.isEmpty, let error = errors.first {
             Self.logger.error("Then… routes failed: \(error.localizedDescription)")
             failure = ServerErrorText.message(for: error)
         }
@@ -214,8 +219,9 @@ final class JourneyBuilderModel: ObservableObject {
         pending = leg
         step = .getOff
         stopChoices = []
-        isLoading = true
+        let load = beginLoad()
         let stops = await loadStops(leg.route, leg.direction)
+        guard load == self.load else { return } // gone back, or another route taken
         isLoading = false
         stopChoices = Self.stops(stops, after: from).map(StopChoice.init)
     }
@@ -229,6 +235,8 @@ final class JourneyBuilderModel: ObservableObject {
         self.stopChoices = stopChoices
         self.routeChoices = routeChoices
         failure = nil
+        load += 1 // whatever is on its way belongs to the step left
+        isLoading = false
     }
 
     /// The way as chosen, with the default walks between legs.
@@ -254,6 +262,12 @@ final class JourneyBuilderModel: ObservableObject {
     }
 
     // MARK: - Private
+
+    private func beginLoad() -> Int {
+        load += 1
+        isLoading = true
+        return load
+    }
 
     private func remember() {
         history.append((step, legs, pending, stopChoices, routeChoices))

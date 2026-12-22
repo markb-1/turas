@@ -114,7 +114,10 @@ actor FakeNearbySource: NearbySource {
     private let clock: ManualClock?
     private var responses: [TransportMode: NearbyResponse] = [.bus: SampleData.nearby(mode: .bus), .luas: SampleData.nearby(mode: .luas), .train: SampleData.nearby(mode: .train)]
     private var error: Error?
+    private var errors: [TransportMode: Error] = [:]
     private var delay: Duration?
+    private var isHeld = false
+    private var held: [CheckedContinuation<Void, Never>] = []
     private(set) var calls: [NearbyCall] = [] {
         didSet { callCountBox.value = calls.count }
     }
@@ -128,14 +131,23 @@ actor FakeNearbySource: NearbySource {
 
     func setResponse(_ response: NearbyResponse, for mode: TransportMode) { responses[mode] = response }
     func setError(_ error: Error?) { self.error = error }
+    func setError(_ error: Error?, for mode: TransportMode) { errors[mode] = error }
     func setDelay(_ delay: Duration?) { self.delay = delay }
+    /// Holds every call until `release()`.
+    func holdNext() { isHeld = true }
+    func release() {
+        isHeld = false
+        held.forEach { $0.resume() }
+        held = []
+    }
 
     func fetchNearby(lat: Double, lon: Double, mode: TransportMode) async throws -> NearbyResponse {
         calls.append(NearbyCall(lat: lat, lon: lon, mode: mode))
         if let delay, let clock {
             await Self.wait(delay, on: clock)
         }
-        if let error { throw error }
+        if isHeld { await withCheckedContinuation { held.append($0) } }
+        if let error = error ?? errors[mode] { throw error }
         return responses[mode] ?? .empty
     }
 }

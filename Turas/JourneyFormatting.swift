@@ -68,36 +68,85 @@ enum JourneyFormatting {
         connection.changes.first { $0.verdict == .tight } ?? connection.changes.min { $0.slack < $1.slack }
     }
 
-    /// The verdict line: "misses the 21:54 · 5 min to change", "Tight · 1 min
-    /// · else 22:09", "No bus reporting · 5 min to change". Nil when there is
-    /// nothing to judge by (data too old, a single leg).
-    static func verdictText(_ connection: ConnectionPlanner.Connection, firstMode: TransportMode) -> String? {
-        var parts: [String] = []
-        if connection.untracked {
-            parts.append("No \(vehicleNoun(firstMode)) reporting")
+    /// What to say of a bus or train leg nothing tracks: "no bus reporting"
+    /// (it should have started), "bus not tracked yet" (only its timetable
+    /// time is known). The route's name when the way has another of its mode.
+    static func trackingNote(_ connection: ConnectionPlanner.Connection, leg: Int, way: Journey.Way) -> String? {
+        guard connection.unsureLegs.contains(leg), let ride = connection.rides[safe: leg], let mode = way.legs[safe: leg]?.mode else { return nil }
+        let isOnly = way.legs.filter { $0.mode == mode }.count == 1
+        let name = isOnly ? vehicleNoun(mode) : RouteName.display(way.legs[leg].route.name)
+        return ride.untracked ? "no \(name) reporting" : "\(name) not tracked yet"
+    }
+
+    /// Why a tight change is tight, when its minutes do not show it.
+    private static func reasonText(_ reason: ConnectionPlanner.TightReason, mode: TransportMode) -> String {
+        switch reason {
+        case .notTracked: return mode == .luas ? "tram not forecast yet" : "\(vehicleNoun(mode)) not tracked yet"
+        case .tooEarly: return "too early to be sure"
+        case .barely: return "only just enough"
         }
-        guard connection.judged, let change = decidingChange(connection) else {
-            return parts.isEmpty ? nil : parts.joined(separator: " · ")
-        }
+    }
+
+    /// "else the 22:09 tram" (`short`: "else the 22:09"), or that there is
+    /// none: `/rides` looks 150 minutes ahead.
+    private static func elseText(_ change: ConnectionPlanner.Change, mode: TransportMode, short: Bool = false) -> String {
+        guard let fallback = change.fallback else { return "no later \(vehicleNoun(mode)) in the next 2 h" }
+        return "else the \(clock(fallback.depart.at))" + (short ? "" : " \(vehicleNoun(mode))")
+    }
+
+    /// The verdict line: "misses the 21:54 · 5 min to change", "Tight · 6 min
+    /// · bus not tracked yet · else the 22:09 tram", "No bus reporting · 5
+    /// min to change". `short` leaves the fallback's mode out. Nil when there
+    /// is nothing to judge by (data too old: `staleText`).
+    static func verdictText(_ connection: ConnectionPlanner.Connection, way: Journey.Way, short: Bool = false) -> String? {
+        guard connection.judged else { return nil }
+        let change = decidingChange(connection)
+        // The leg a tight change waits for explains it, after its minutes.
+        let tightLeg = change?.verdict == .tight ? connection.changes.firstIndex { $0 == change } : nil
+        var parts = connection.rides.indices.filter { $0 != tightLeg }.compactMap { trackingNote(connection, leg: $0, way: way) }
+        guard let change else { return parts.isEmpty ? nil : sentence(parts) }
         if let missed = connection.changes.compactMap(\.missed).first {
             parts.append("misses the \(clock(missed.depart.at))")
         }
         switch change.verdict {
         case .tight:
-            var tight = "Tight · \(change.slackMinutes) min"
-            if let fallback = change.fallback { tight += " · else \(clock(fallback.depart.at))" }
-            parts.append(tight)
+            let leg = tightLeg ?? 0
+            parts.append("Tight · \(change.slackMinutes) min")
+            if let why = trackingNote(connection, leg: leg, way: way) ?? change.reason.map({ reasonText($0, mode: way.legs[safe: leg]?.mode ?? .bus) }) {
+                parts.append(why)
+            }
+            parts.append(elseText(change, mode: way.legs[safe: leg + 1]?.mode ?? .bus, short: short))
         case .enough, nil:
             parts.append("\(change.slackMinutes) min to change")
         }
-        return parts.joined(separator: " · ")
+        return sentence(parts)
+    }
+
+    /// "No bus reporting · …": a note that comes first starts the line.
+    private static func sentence(_ parts: [String]) -> String {
+        let text = parts.joined(separator: " · ")
+        guard let first = parts.first, first.hasPrefix("no ") || first.hasSuffix("not tracked yet") else { return text }
+        return text.prefix(1).uppercased() + text.dropFirst()
     }
 
     /// Why a way has nothing: "Loading…", "This stop is no longer in the
     /// timetable", "No more today · next Mon 07:46", "None in the next 2 h ·
-    /// next 23:40", "No 116 in the next 2 h".
+    /// next 23:40", "No 116 in the next 2 h", "Too late to catch the 07:47
+    /// bus", "The 07:47 bus is cancelled".
     static func emptyText(_ reason: ConnectionPlanner.EmptyReason, way: Journey.Way, now: Date) -> String {
         switch reason {
+        case .unsupported:
+            return "Journeys need a server update"
+        case .noneCatchable(let leg, let tooLate, let cancelled):
+            let noun = vehicleNoun(way.legs[safe: leg]?.mode ?? .bus)
+            var parts: [String] = []
+            if let tooLate { parts.append("Too late to catch the \(clock(tooLate)) \(noun)") }
+            if cancelled.count > 1 {
+                parts.append("\(parts.isEmpty ? "The" : "the") next \(cancelled.count) \(noun)s are cancelled")
+            } else if let only = cancelled.first {
+                parts.append(parts.isEmpty ? "The \(clock(only)) \(noun) is cancelled" : "the \(clock(only)) is cancelled")
+            }
+            return parts.joined(separator: " · ")
         case .waiting:
             return "Loading…"
         case .notServed:
@@ -116,6 +165,12 @@ enum JourneyFormatting {
         }
     }
 
+    /// In place of a verdict once a way's times are too old to judge.
+    static func staleText(since: Date, now: Date) -> String {
+        let updated = ArrivalFormatting.updatedText(since: since, now: now)
+        return "Couldn't refresh · \(updated.prefix(1).lowercased())\(updated.dropFirst())"
+    }
+
     // MARK: - VoiceOver
 
     /// One connection as one sentence: "Best way to St. Stephen's Green, via
@@ -127,7 +182,9 @@ enum JourneyFormatting {
         // "To St. Stephen's Green" is the usual name: "Best way to St. Stephen's Green".
         let destination = journeyName.hasPrefix("To ") ? String(journeyName.dropFirst(3)) : journeyName
         var text = isBest ? "Best way to \(destination), \(way.label)" : "\(way.label.prefix(1).uppercased())\(way.label.dropFirst())"
-        if let leaveBy = connection.leaveBy {
+        if let leaveBy = connection.leaveBy, !connection.judged {
+            text += ": leave at \(clock(leaveBy))." // old times are not counted down to
+        } else if let leaveBy = connection.leaveBy {
             let minutes = DepartureFormatting.wholeMinutes(until: leaveBy, now: now)
             text += minutes < 1 ? ": leave now." : minutes >= 60 ? ": leave at \(clock(leaveBy))." : ": leave in \(minutes == 1 ? "1 minute" : "\(minutes) minutes")."
         } else {
@@ -139,15 +196,18 @@ enum JourneyFormatting {
                 text += " Misses the \(clock(missed.depart.at)) \(vehicleNoun(leg.mode))."
             }
             text += " \(spokenRoute(leg.route.name, mode: leg.mode)) at \(clock(ride.depart.at))"
-            text += ride.untracked ? ", no \(vehicleNoun(leg.mode)) reporting" : ", \(spokenSource(ride.depart.source))"
-            if ride.depart.source != .timetable, ride.depart.delay >= DepartureFormatting.lateThreshold {
+            if connection.judged {
+                text += ride.untracked ? ", no \(vehicleNoun(leg.mode)) reporting" : ", \(spokenSource(ride.depart.source))"
+            }
+            if connection.judged, ride.depart.source != .timetable, ride.depart.delay >= DepartureFormatting.lateThreshold {
                 text += ", \(ride.depart.delay / 60) minutes late"
             }
             if index > 0, let change = connection.changes[safe: index - 1], connection.judged {
                 let minutes = change.slackMinutes == 1 ? "1 minute" : "\(change.slackMinutes) minutes"
                 if change.verdict == .tight {
                     text += ", tight, \(minutes) to change"
-                    if let fallback = change.fallback { text += ", else \(clock(fallback.depart.at))" }
+                    if let reason = change.reason { text += ", \(reasonText(reason, mode: way.legs[index - 1].mode))" }
+                    text += ", " + elseText(change, mode: leg.mode)
                 } else {
                     text += ", \(minutes) to change"
                 }

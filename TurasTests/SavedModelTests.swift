@@ -486,15 +486,57 @@ final class SavedJourneyTests: XCTestCase {
         let model = makeModel(store, rides: rides)
         model.show()
         await waitUntil { model.lastUpdated != nil }
-        XCTAssertFalse(model.isStale(S.toStephensGreen, now: clock.now))
+        XCTAssertNil(model.plan(S.toStephensGreen, now: clock.now).staleSince)
+        let answered = clock.now
         await rides.setError(URLError(.notConnectedToInternet))
         for _ in 0..<4 {
             await waitUntil { self.clock.sleeperCount == 1 }
             clock.advance(by: 30)
         }
         await waitUntil { rides.callCount >= 20 }
-        XCTAssertTrue(model.isStale(S.toStephensGreen, now: clock.now.addingTimeInterval(1)))
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now.addingTimeInterval(1)).staleSince, answered)
         XCTAssertNil(model.plan(S.toStephensGreen, now: clock.now.addingTimeInterval(1)).best, "times only, no verdicts")
         model.hide()
+    }
+
+    func testOneFailingLegDatesTheJourneyWhileTheTabIsFresh() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        let model = makeModel(store, rides: rides)
+        await model.refresh()
+        let answered = clock.now
+        await rides.setError(URLError(.timedOut), route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        clock.advance(by: 180)
+        await model.refresh()
+        XCTAssertEqual(model.lastUpdated, clock.now)
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now).staleSince, answered, "the 14's answer, not the tab's")
+    }
+
+    func testAGoneLegDoesNotMakeTheJourneyOld() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        await rides.setError(TurasServerError.httpError(statusCode: 404), route: "116", from: S.ballinteer.id, to: S.balallyBus.id)
+        let model = makeModel(store, rides: rides)
+        await model.refresh()
+        clock.advance(by: 180)
+        await model.refresh()
+        let plan = model.plan(S.toStephensGreen, now: clock.now)
+        XCTAssertEqual(plan.ways[1].empty, .notServed(leg: 0))
+        XCTAssertNil(plan.staleSince)
+    }
+
+    func testAServerWithoutJourneysSaysSoAndIsAskedAgain() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        await rides.setError(TurasServerError.needsServerUpdate)
+        let model = makeModel(store, rides: rides)
+        await model.refresh()
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now).ways.map(\.empty), [.unsupported, .unsupported])
+        await rides.setError(nil)
+        await model.refresh()
+        XCTAssertNotNil(model.plan(S.toStephensGreen, now: clock.now).best, "the server was updated")
     }
 }

@@ -122,7 +122,7 @@ struct JourneyBuilderView: View {
                     Task { if let last = builder.legs.last?.to { await builder.loadRoutes(near: last) } }
                 }
             } else if builder.routeChoices.isEmpty {
-                Text("Nothing leaving within 400 m.")
+                Text(JourneyBuilderModel.nothingFound)
                     .foregroundStyle(Theme.muted)
             }
             ForEach(builder.routeChoices) { choice in

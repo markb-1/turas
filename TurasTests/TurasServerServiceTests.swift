@@ -280,13 +280,21 @@ final class TurasServerServiceTests: XCTestCase {
         XCTAssertEqual(unserved.rides, [], "null rides is none")
         XCTAssertNil(unserved.nextDeparture)
 
-        // A server without /rides answers 404 (as for an unknown stop).
-        StubURLProtocol.stub.set(statusCode: 404, body: Data("404 page not found".utf8))
+        // An unknown stop is a 404 with the server's error; a server without
+        // /rides answers with its router's.
+        StubURLProtocol.stub.set(statusCode: 404, body: Data(#"{"error": "unknown stop"}"#.utf8))
         do {
             _ = try await service.fetchRides(route: RouteRef(name: "116"), direction: 1, from: "A", to: "B")
             XCTFail("expected an error")
         } catch let error as TurasServerError {
             XCTAssertEqual(error, .httpError(statusCode: 404))
+        }
+        StubURLProtocol.stub.set(statusCode: 404, body: Data("404 page not found".utf8))
+        do {
+            _ = try await service.fetchRides(route: RouteRef(name: "116"), direction: 1, from: "A", to: "B")
+            XCTFail("expected an error")
+        } catch let error as TurasServerError {
+            XCTAssertEqual(error, .needsServerUpdate)
         }
     }
 

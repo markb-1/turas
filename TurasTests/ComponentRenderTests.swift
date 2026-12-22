@@ -69,6 +69,38 @@ final class ComponentRenderTests: XCTestCase {
         XCTAssertGreaterThan(height(legs: 3, .xxxLarge), 120, "a line per leg")
     }
 
+    /// The card's states the UI stub does not reach, attached to look at:
+    /// old times, an untracked bus, the last tram, nothing to catch, and a
+    /// server from before journeys.
+    func testJourneyCardStates() throws {
+        typealias S = JourneySamples
+        func leg(_ rides: [Ride], _ mode: TransportMode = .bus, age: TimeInterval = 0, supported: Bool = true) -> ConnectionPlanner.Leg {
+            ConnectionPlanner.Leg(rides: rides, mode: mode, fetchedAt: now.addingTimeInterval(-age), isSupported: supported)
+        }
+        func trams(_ departs: Double...) -> [Ride] {
+            departs.map { S.ride("G\($0)", departIn: $0, arriveIn: $0 + 15, now: now, arriveSource: .timetable, basis: .runTime) }
+        }
+        let live = S.ride("a", departIn: 6, arriveIn: 11, now: now)
+        let ghost = S.ride("b", departIn: 6, arriveIn: 11, now: now, source: .timetable, untracked: true)
+        let states: [(String, [ConnectionPlanner.Leg], [ConnectionPlanner.Leg])] = [
+            ("old", [leg([live], age: 600), leg(trams(19, 26), .luas)], [leg([ghost]), leg(trams(20, 27), .luas)]),
+            ("last-tram", [leg([live]), leg(trams(15), .luas)], [leg([S.ride("c", departIn: 1, arriveIn: 8, now: now)]), leg(trams(20), .luas)]),
+            ("no-server", [leg([], supported: false), leg([], .luas)], [leg([S.ride("d", departIn: 6, arriveIn: 11, now: now, cancelled: true)]), leg(trams(20), .luas)]),
+        ]
+        for (name, a, b) in states {
+            let plan = ConnectionPlanner.plan([
+                ConnectionPlanner.Way(id: "A", legs: a, walks: [120], walkToStart: 180),
+                ConnectionPlanner.Way(id: "B", legs: b, walks: [240], walkToStart: 180),
+            ], now: now)
+            let renderer = ImageRenderer(content: JourneyCard(journey: S.toStephensGreen, plan: plan, now: now).frame(width: 361).padding(16).background(Theme.surface))
+            renderer.scale = 3
+            let attachment = XCTAttachment(image: try XCTUnwrap(renderer.uiImage, name))
+            attachment.name = "card-\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     func testTimelineEmptyMessageNamesTheRadius() {
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .bus), "Nothing leaving within 300 m in the next 90 min. Try another mode or move the map.")
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .luas), "Nothing leaving within 800 m in the next 90 min. Try another mode or move the map.")

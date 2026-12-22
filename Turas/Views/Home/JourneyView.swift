@@ -98,8 +98,9 @@ struct JourneyView: View {
         }
         let empty = plan.ways.filter { $0.connections.isEmpty }
         return VStack(spacing: Theme.cardSpacing) {
-            if saved.isStale(journey, now: now), let updated = saved.lastUpdated {
-                StatusBanner(kind: .warning, message: ArrivalFormatting.updatedText(since: updated, now: now),
+            // Dated from the journey's oldest leg: the tab's other items may be fresh.
+            if let since = plan.staleSince {
+                StatusBanner(kind: .warning, message: JourneyFormatting.staleText(since: since, now: now),
                              actionTitle: "Retry", action: saved.retry)
             }
             ForEach(shown) { connection in
@@ -194,9 +195,7 @@ private struct ConnectionRow: View {
                 }
             }
             legButtons
-            if let verdict = JourneyFormatting.verdictText(connection, firstMode: way.legs.first?.mode ?? .bus) {
-                VerdictText(text: verdict, isTight: connection.isTight, judged: connection.judged)
-            }
+            VerdictText(connection: connection, way: way)
             if connection.isTight, let ifMissed = connection.ifMissed {
                 Text("If missed, arrive \(JourneyFormatting.clock(ifMissed))")
                     .font(.caption)
@@ -266,8 +265,8 @@ private struct ConnectionRow: View {
                                     .font(.subheadline.weight(.semibold))
                                     .monospacedDigit()
                                     .fixedSize()
-                                    .foregroundStyle(ride.untracked ? Theme.muted : Theme.timeColor(for: ride.depart.source, cancelled: false))
-                                if ride.depart.source == .live, !ride.untracked {
+                                    .foregroundStyle(ConnectionLegs.color(ride, in: connection))
+                                if ConnectionLegs.isLive(ride, in: connection) {
                                     Circle().fill(Theme.brand).frame(width: 5, height: 5)
                                 }
                             }

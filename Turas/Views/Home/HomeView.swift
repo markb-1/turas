@@ -162,7 +162,7 @@ struct HomeView: View {
                 .background(Theme.surface)
             } else if isInJourney, let journey = model.openJourney {
                 JourneyView(journey: journey, saved: model.saved, onBack: model.closeJourney, onSelectLeg: model.openJourneyLeg,
-                            onUpdate: model.favourites.update, onDelete: model.deleteOpenJourney)
+                            onUpdate: model.updateOpenJourney, onDelete: model.deleteOpenJourney)
                     .gesture(
                         DragGesture(minimumDistance: 40)
                             .onEnded { value in

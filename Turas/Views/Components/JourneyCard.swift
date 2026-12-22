@@ -74,7 +74,7 @@ struct JourneyCard: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(shown == nil ? Theme.muted : Theme.ink)
                 if let shown, !typeSize.isAccessibilitySize {
-                    Text(ConnectionLegs.leaveText(shown, way: way, now: now, asClock: false) ?? "")
+                    Text(ConnectionLegs.leaveText(shown, way: way, now: now, asClock: !shown.judged) ?? "")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
@@ -84,17 +84,16 @@ struct JourneyCard: View {
                     Text("arrive \(JourneyFormatting.clock(shown.arrive, approximate: shown.arrivalIsApproximate))")
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(Theme.ink)
+                        .foregroundStyle(shown.judged ? Theme.ink : Theme.muted)
                 }
             }
             if let shown {
-                ConnectionLegs(connection: shown, way: way, now: now, stacked: typeSize.isAccessibilitySize,
+                ConnectionLegs(connection: shown, way: way, now: now, stacked: typeSize.isAccessibilitySize, leaveAsClock: !shown.judged,
                                showsLeave: typeSize.isAccessibilitySize)
-                if let verdict = JourneyFormatting.verdictText(shown, firstMode: way.legs.first?.mode ?? .bus) {
-                    VerdictText(text: verdict, isTight: shown.isTight, judged: shown.judged)
-                }
+                VerdictText(connection: shown, way: way)
                 if !typeSize.isAccessibilitySize {
                     WayBar(connection: shown, way: way, start: now, end: axisEnd)
+                        .opacity(shown.judged ? 1 : 0.35)
                         .frame(height: 8)
                         .padding(.top, 2)
                 }
@@ -109,6 +108,12 @@ struct JourneyCard: View {
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if let since = plan?.staleSince {
+                Text(JourneyFormatting.staleText(since: since, now: now))
+                    .font(.caption)
+                    .foregroundStyle(Theme.late)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityIdentifier("journey.way.\(way.id)")
@@ -131,6 +136,9 @@ struct JourneyCard: View {
                 let label = row.way.label
                 parts.append("\(label.prefix(1).uppercased())\(label.dropFirst()): "
                              + JourneyFormatting.emptyText(row.plan?.empty ?? .waiting, way: row.way, now: now) + ".")
+            }
+            if let since = row.plan?.staleSince {
+                parts.append(JourneyFormatting.staleText(since: since, now: now).replacingOccurrences(of: " · ", with: ", ") + ".")
             }
         }
         return parts.joined(separator: " ")
@@ -222,6 +230,17 @@ struct ConnectionLegs: View {
             .lineLimit(stacked ? nil : 1)
     }
 
+    /// Live, from an answer fresh enough to say so.
+    static func isLive(_ ride: Ride, in connection: ConnectionPlanner.Connection) -> Bool {
+        connection.judged && ride.depart.source == .live && !ride.untracked
+    }
+
+    /// The time's colour by its source; muted when nothing reports for it
+    /// or the answer is too old.
+    static func color(_ ride: Ride, in connection: ConnectionPlanner.Connection) -> Color {
+        connection.judged && !ride.untracked ? Theme.timeColor(for: ride.depart.source, cancelled: ride.cancelled) : Theme.muted
+    }
+
     /// A departure in its source's style, with the live dot.
     private func time(_ ride: Ride) -> some View {
         HStack(spacing: 2) {
@@ -229,34 +248,43 @@ struct ConnectionLegs: View {
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .fixedSize()
-            if ride.depart.source == .live, !ride.untracked {
+            if ConnectionLegs.isLive(ride, in: connection) {
                 Circle()
                     .frame(width: 5, height: 5)
             }
         }
-        .foregroundStyle(ride.untracked ? Theme.muted : Theme.timeColor(for: ride.depart.source, cancelled: ride.cancelled))
+        .foregroundStyle(ConnectionLegs.color(ride, in: connection))
     }
 }
 
-/// "✓ 5 min to change" in brand, a tight change in `Theme.late`, times
-/// only (no tick) when the data is too old to judge.
+/// The verdict on a connection's changes: "✓ 5 min to change" in brand; a
+/// tight change in `Theme.late`; muted, without a tick, when a bus or train
+/// is not tracked. Nothing when the data is too old to judge. On one line
+/// if it fits, the fallback's mode going first, else wrapped.
 struct VerdictText: View {
-    let text: String
-    let isTight: Bool
-    let judged: Bool
+    let connection: ConnectionPlanner.Connection
+    let way: Journey.Way
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            if judged {
-                Image(systemName: isTight ? "exclamationmark.triangle.fill" : "checkmark")
+        if let text = JourneyFormatting.verdictText(connection, way: way),
+           let short = JourneyFormatting.verdictText(connection, way: way, short: true) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Image(systemName: icon)
                     .font(.caption2.weight(.bold))
                     .accessibilityHidden(true)
-            }
-            Text(text)
+                ViewThatFits(in: .horizontal) {
+                    Text(text).lineLimit(1)
+                    Text(short).lineLimit(1)
+                    Text(text).fixedSize(horizontal: false, vertical: true)
+                }
                 .font(.caption)
-                .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(connection.isTight ? Theme.late : connection.isSure ? Theme.brand : Theme.muted)
         }
-        .foregroundStyle(isTight ? Theme.late : judged ? Theme.brand : Theme.muted)
+    }
+
+    private var icon: String {
+        connection.isTight ? "exclamationmark.triangle.fill" : connection.isSure ? "checkmark" : "questionmark.circle"
     }
 }
 

@@ -147,7 +147,9 @@ actor TurasServerService {
     /// Fetches one leg of a saved journey: the trips of a route and
     /// direction from `from` to the later stop `to` in the next 150
     /// minutes, timed at both. Without an agency the server picks one
-    /// serving `from`.
+    /// serving `from`. A server from before journeys has no such endpoint:
+    /// `needsServerUpdate`, told from an unknown stop (also a 404) by the
+    /// router's own body in place of the server's `{"error": ...}`.
     func fetchRides(route: RouteRef, direction: Int, from: String, to: String) async throws -> RidesResponse {
         var query = [
             URLQueryItem(name: "route", value: route.name),
@@ -158,13 +160,13 @@ actor TurasServerService {
         if let agency = route.agencyId, !agency.isEmpty {
             query.append(URLQueryItem(name: "agency", value: agency))
         }
-        let data = try await get("/api/v1/rides", query: query)
+        let data = try await get("/api/v1/rides", query: query, isNewEndpoint: true)
         return try ServerJSON.decoder.decode(RidesResponse.self, from: data)
     }
 
     // MARK: - Private
 
-    private func get(_ path: String, query: [URLQueryItem]) async throws -> Data {
+    private func get(_ path: String, query: [URLQueryItem], isNewEndpoint: Bool = false) async throws -> Data {
         guard let url = Self.makeURL(baseURL: baseURL, path: path, query: query) else {
             throw TurasServerError.invalidURL
         }
@@ -180,6 +182,9 @@ actor TurasServerService {
 
         guard httpResponse.statusCode == 200 else {
             Self.logger.error("Server returned HTTP \(httpResponse.statusCode) for \(path)")
+            if isNewEndpoint, httpResponse.statusCode == 404, (try? JSONDecoder().decode(ErrorBody.self, from: data)) == nil {
+                throw TurasServerError.needsServerUpdate
+            }
             throw TurasServerError.httpError(statusCode: httpResponse.statusCode)
         }
 
@@ -189,6 +194,11 @@ actor TurasServerService {
         }
 
         return data
+    }
+
+    /// The server's own errors: `{"error": "unknown stop"}`.
+    private struct ErrorBody: Decodable {
+        let error: String
     }
 
     /// Parses an HTTP `Date` header ("Sat, 10 Oct 2026 11:00:00 GMT").
@@ -388,12 +398,15 @@ enum TurasServerError: LocalizedError, Equatable {
     case invalidURL
     case invalidResponse
     case httpError(statusCode: Int)
+    /// The server has no such endpoint: one from before the feature.
+    case needsServerUpdate
 
     var errorDescription: String? {
         switch self {
         case .invalidURL: "Invalid server URL"
         case .invalidResponse: "Invalid server response"
         case .httpError(let code): "Server error (HTTP \(code))"
+        case .needsServerUpdate: "The server is too old for this"
         }
     }
 }

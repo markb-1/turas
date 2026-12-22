@@ -25,8 +25,12 @@ enum ConnectionPlanner {
         /// When the answer arrived: a connection from data over
         /// `staleAfter` old loses its verdicts.
         let fetchedAt: Date
+        /// False when the server has no `/rides` (one from before journeys).
+        let isSupported: Bool
 
-        init(rides: [Ride], served: Bool = true, nextDeparture: Date? = nil, mode: TransportMode = .bus, fetchedAt: Date) {
+        init(rides: [Ride], served: Bool = true, nextDeparture: Date? = nil, mode: TransportMode = .bus, fetchedAt: Date,
+             isSupported: Bool = true) {
+            self.isSupported = isSupported
             self.rides = rides
             self.served = served
             self.nextDeparture = nextDeparture
@@ -69,8 +73,18 @@ enum ConnectionPlanner {
     enum Verdict: Equatable, Sendable {
         /// At least the spare time the change needs: "✓ 7 min to change".
         case enough
-        /// Less: "Tight · 1 min · else 08:24".
+        /// Less: "Tight · 1 min · else the 08:24 tram".
         case tight
+    }
+
+    /// Why a change with some minutes to spare is still tight.
+    enum TightReason: Equatable, Sendable {
+        /// No vehicle reports for the arriving ride (no forecast, for a tram).
+        case notTracked
+        /// It is tracked, but its arrival is too far off to trust.
+        case tooEarly
+        /// It was tight and has barely cleared the need.
+        case barely
     }
 
     /// The change from one ride to the next.
@@ -88,6 +102,9 @@ enum ConnectionPlanner {
         let missed: Ride?
         /// The ride after the one taken, to fall back on if this one goes.
         let fallback: Ride?
+
+        /// Why a tight change is tight, when its minutes do not show it.
+        var reason: TightReason?
 
         /// Whole minutes of spare time, rounded down.
         var slackMinutes: Int { Int(slack / 60) }
@@ -107,17 +124,24 @@ enum ConnectionPlanner {
         let ifMissed: Date?
         /// False when the data is over `staleAfter` old: no verdicts.
         let judged: Bool
+        /// Each leg's mode.
+        var modes: [TransportMode] = []
 
         var id: String { ([wayId] + rides.map(\.tripId)).joined(separator: "|") }
         var depart: Date { rides[0].depart.at }
         var arrive: Date { rides[rides.count - 1].arrive.at }
         var isTight: Bool { changes.contains { $0.verdict == .tight } }
-        /// Leg 1's bus or train should be running and nothing reports for
-        /// it: "No bus reporting".
-        var untracked: Bool { rides[0].untracked }
         /// Legs that rest on the timetable alone (or on a vehicle that is
         /// not reporting).
         var uncertainLegs: Int { rides.filter { $0.untracked || $0.depart.source == .timetable }.count }
+        /// The bus and train legs nothing tracks (yet): each says so, and
+        /// the connection is never sure, whatever its slack. A timetable
+        /// tram is not held against it: trams keep time.
+        var unsureLegs: [Int] {
+            rides.indices.filter { (rides[$0].untracked || rides[$0].depart.source == .timetable) && modes[safe: $0] != .luas }
+        }
+        /// A connection to tick: judged, not tight, every bus and train tracked.
+        var isSure: Bool { judged && !isTight && unsureLegs.isEmpty }
         /// The arrival is a Luas run time: written "~22:17".
         var arrivalIsApproximate: Bool { rides[rides.count - 1].arrive.isApproximate }
     }
@@ -132,6 +156,11 @@ enum ConnectionPlanner {
         /// Nothing on this leg in the window: "No 116 in the next 2 h", or
         /// with the next timetabled one, "no more today · next Mon 07:46".
         case noRides(leg: Int, next: Date?)
+        /// The leg has rides, but none to take: the last that leaves before
+        /// the user can be there, and those cancelled.
+        case noneCatchable(leg: Int, tooLate: Date?, cancelled: [Date])
+        /// The server has no journeys (`Leg.isSupported`).
+        case unsupported
     }
 
     struct WayPlan: Equatable, Sendable {
@@ -140,6 +169,9 @@ enum ConnectionPlanner {
         let connections: [Connection]
         /// Set when `connections` is empty.
         let empty: EmptyReason?
+        /// When the way's oldest answer arrived, once it is over
+        /// `staleAfter` old; nil while every leg is fresh.
+        var staleSince: Date?
     }
 
     /// Identifies a change from one run to the next, for hysteresis.
@@ -147,8 +179,23 @@ enum ConnectionPlanner {
         let wayId: String
         /// The leg the change leaves (0 for leg 1 to leg 2).
         let leg: Int
-        let arriving: String
-        let departing: String
+        var arriving: String
+        var departing: String
+        /// The trams' departures: their IDs are ordinals and move up when
+        /// the tram ahead leaves, so a tram is known by its time.
+        var arrivingTram: Date?
+        var departingTram: Date?
+
+        /// The same change as `other`, a tram known by its time (forecasts
+        /// come in whole minutes, so it wobbles; trams are 3 min or more apart).
+        func matches(_ other: ChangeKey) -> Bool {
+            func same(_ id: String, _ tram: Date?, _ otherId: String, _ otherTram: Date?) -> Bool {
+                guard let tram, let otherTram else { return id == otherId }
+                return abs(tram.timeIntervalSince(otherTram)) <= ConnectionPlanner.sameTram
+            }
+            return wayId == other.wayId && leg == other.leg && same(arriving, arrivingTram, other.arriving, other.arrivingTram)
+                && same(departing, departingTram, other.departing, other.departingTram)
+        }
     }
 
     struct Plan: Equatable, Sendable {
@@ -157,6 +204,9 @@ enum ConnectionPlanner {
         let best: Connection?
         /// The changes judged tight this run: pass them back next run.
         let tight: Set<ChangeKey>
+
+        /// The oldest answer of all ways, once it is too old to judge by.
+        var staleSince: Date? { ways.compactMap(\.staleSince).min() }
 
         /// Every way's connections, by arrival, then the later leave.
         var byArrival: [Connection] {
@@ -174,6 +224,8 @@ enum ConnectionPlanner {
     static let missedWindow: TimeInterval = 3 * 60
     /// A change judged tight stays tight until its slack clears the need by this much.
     static let hysteresis: TimeInterval = 30
+    /// Two forecasts within this are the same tram, whatever its number.
+    static let sameTram: TimeInterval = 90
     /// Data older than this loses its verdicts.
     static let staleAfter: TimeInterval = 2 * 60
     /// Arrivals within this of the earliest count as a tie for best.
@@ -242,66 +294,79 @@ enum ConnectionPlanner {
     /// Plans one way: for each catchable ride of leg 1, the first ride of
     /// each later leg that leaves once the user can be there.
     static func plan(_ way: Way, now: Date, wasTight: Set<ChangeKey> = []) -> (WayPlan, Set<ChangeKey>) {
+        var staleSince: Date?
         func empty(_ reason: EmptyReason) -> (WayPlan, Set<ChangeKey>) {
-            (WayPlan(wayId: way.id, connections: [], empty: reason), [])
+            (WayPlan(wayId: way.id, connections: [], empty: reason, staleSince: staleSince), [])
         }
         guard !way.legs.isEmpty else { return empty(.waiting) }
         let loaded = way.legs.compactMap { $0 }
         guard loaded.count == way.legs.count else { return empty(.waiting) }
+        if loaded.contains(where: { !$0.isSupported }) { return empty(.unsupported) }
         if let leg = loaded.firstIndex(where: { !$0.served }) { return empty(.notServed(leg: leg)) }
 
-        let judged = loaded.allSatisfy { now.timeIntervalSince($0.fetchedAt) <= staleAfter }
+        let oldest = loaded.map(\.fetchedAt).min() ?? now
+        let judged = now.timeIntervalSince(oldest) <= staleAfter
+        staleSince = judged ? nil : oldest
         let legs = loaded.map { leg in
             leg.rides.enumerated().filter { !$0.element.cancelled }
                 .sorted { $0.element.depart.at != $1.element.depart.at ? $0.element.depart.at < $1.element.depart.at : $0.offset < $1.offset }
                 .map(\.element)
         }
         let earliest = now.addingTimeInterval(-catchable)
-        let firsts = legs[0].filter { ride in
-            (way.walkToStart.map { ride.depart.at.addingTimeInterval(-$0) } ?? ride.depart.at) >= earliest
+        func isCatchable(_ ride: Ride) -> Bool {
+            ride.depart.at.addingTimeInterval(-(way.walkToStart ?? 0)) >= earliest
         }
-        guard !firsts.isEmpty else { return empty(.noRides(leg: 0, next: loaded[0].nextDeparture)) }
+        let firsts = legs[0].filter(isCatchable)
+        guard !firsts.isEmpty else {
+            let tooLate = legs[0].last { $0.depart.at >= earliest }?.depart.at
+            let cancelled = loaded[0].rides.filter { $0.cancelled && isCatchable($0) }.map(\.depart.at).sorted()
+            guard tooLate == nil, cancelled.isEmpty else { return empty(.noneCatchable(leg: 0, tooLate: tooLate, cancelled: cancelled)) }
+            return empty(.noRides(leg: 0, next: loaded[0].nextDeparture))
+        }
 
-        var connections: [Connection] = []
-        var tight = Set<ChangeKey>()
-        var brokeAt: Int?
+        var candidates: [Candidate] = []
+        var broke: (leg: Int, ready: Date)?
         for first in firsts {
             switch chain(from: first, leg: 0, legs: legs, way: way) {
-            case .broke(let leg):
-                if brokeAt == nil { brokeAt = leg }
+            case .broke(let leg, let ready):
+                if broke == nil { broke = (leg, ready) }
             case .rides(let rides):
                 let changes = (0..<(rides.count - 1)).map { leg in
-                    judge(rides[leg], then: rides[leg + 1], leg: leg, mode: loaded[leg].mode, legs: legs, way: way, now: now, wasTight: wasTight, judged: judged)
-                }
-                for (leg, change) in changes.enumerated() where change.tight {
-                    tight.insert(ChangeKey(wayId: way.id, leg: leg, arriving: rides[leg].tripId, departing: rides[leg + 1].tripId))
+                    judge(rides[leg], then: rides[leg + 1], leg: leg, mode: loaded[leg].mode, nextMode: loaded[leg + 1].mode, legs: legs, way: way, now: now, wasTight: wasTight, judged: judged)
                 }
                 let firstTight = judged ? changes.firstIndex { $0.tight } : nil
-                connections.append(Connection(
+                let connection = Connection(
                     wayId: way.id,
                     rides: rides,
                     changes: changes.map(\.change),
                     leaveBy: way.walkToStart.map { first.depart.at.addingTimeInterval(-$0) },
                     ifMissed: firstTight.flatMap { leg in ifMissed(rides: rides, change: changes[leg].change, leg: leg, legs: legs, way: way) },
-                    judged: judged
-                ))
+                    judged: judged,
+                    modes: loaded.map(\.mode)
+                )
+                candidates.append(Candidate(connection: connection, tight: changes.filter(\.tight)))
             }
         }
-        connections = dropLaterSameResult(connections, tightAnyway: tight)
-        guard !connections.isEmpty else {
-            let leg = brokeAt ?? 0
+        guard !candidates.isEmpty else {
+            guard let (leg, ready) = broke else { return empty(.noRides(leg: 0, next: nil)) }
+            let cancelled = loaded[leg].rides.filter { $0.cancelled && $0.depart.at >= ready }.map(\.depart.at).sorted()
+            guard cancelled.isEmpty else { return empty(.noneCatchable(leg: leg, tooLate: nil, cancelled: cancelled)) }
             return empty(.noRides(leg: leg, next: loaded[leg].nextDeparture))
         }
-        return (WayPlan(wayId: way.id, connections: connections, empty: nil), tight)
+        return (WayPlan(wayId: way.id, connections: dropSameResult(candidates).map(\.connection), empty: nil, staleSince: staleSince),
+                Set(candidates.flatMap(\.tight).map(\.key)))
     }
 
-    /// The best connection: the earliest arrival among those judged and not
-    /// tight. Arrivals within 2 min of it tie; a tie goes to fewer legs on the
-    /// timetable alone, then the later leave. A tight connection is never
+    /// The best connection: the earliest arrival among those that are sure
+    /// (judged, not tight, every bus and train tracked), or when none is,
+    /// among those judged and not tight. Arrivals within 2 min of it tie; a
+    /// tie goes to fewer legs on the timetable alone, then the later leave. A tight connection is never
     /// best, even arriving earlier: it shows above the best, marked, with
     /// what missing it costs (`ifMissed`).
     static func best(of connections: [Connection]) -> Connection? {
-        let sure = connections.filter { $0.judged && !$0.isTight }
+        let possible = connections.filter { $0.judged && !$0.isTight }
+        let tracked = possible.filter(\.isSure)
+        let sure = tracked.isEmpty ? possible : tracked
         guard let earliest = sure.map(\.arrive).min() else { return nil }
         return sure.filter { $0.arrive <= earliest.addingTimeInterval(bestTie) }.min { a, b in
             if a.uncertainLegs != b.uncertainLegs { return a.uncertainLegs < b.uncertainLegs }
@@ -316,7 +381,7 @@ enum ConnectionPlanner {
     private enum Chain {
         case rides([Ride])
         /// No ride of this leg leaves after the user can be there.
-        case broke(leg: Int)
+        case broke(leg: Int, ready: Date)
     }
 
     /// Rides from `ride` (on `leg`) to the last leg, each the first that
@@ -325,7 +390,7 @@ enum ConnectionPlanner {
         var rides = [ride]
         for next in (leg + 1)..<legs.count {
             let ready = rides[rides.count - 1].arrive.at.addingTimeInterval(way.walk(after: next - 1))
-            guard let taken = legs[next].first(where: { $0.depart.at >= ready }) else { return .broke(leg: next) }
+            guard let taken = legs[next].first(where: { $0.depart.at >= ready }) else { return .broke(leg: next, ready: ready) }
             rides.append(taken)
         }
         return .rides(rides)
@@ -333,24 +398,50 @@ enum ConnectionPlanner {
 
     private struct Judged {
         let change: Change
+        let key: ChangeKey
         let tight: Bool
     }
 
-    private static func judge(_ ride: Ride, then next: Ride, leg: Int, mode: TransportMode, legs: [[Ride]], way: Way, now: Date,
+    /// A connection and its tight changes (known even when the data is too
+    /// old to say so).
+    private struct Candidate {
+        let connection: Connection
+        let tight: [Judged]
+
+        var last: Ride { connection.rides[connection.rides.count - 1] }
+        /// The least to spare of its tight changes.
+        var tightSlack: TimeInterval { tight.map(\.change.slack).min() ?? .infinity }
+    }
+
+    private static func judge(_ ride: Ride, then next: Ride, leg: Int, mode: TransportMode, nextMode: TransportMode, legs: [[Ride]], way: Way, now: Date,
                               wasTight: Set<ChangeKey>, judged: Bool) -> Judged {
         let ready = ride.arrive.at.addingTimeInterval(way.walk(after: leg))
         let slack = max(0, next.depart.at.timeIntervalSince(ready))
         let need = Self.need(after: ride, mode: mode, now: now)
-        let key = ChangeKey(wayId: way.id, leg: leg, arriving: ride.tripId, departing: next.tripId)
-        let tight = slack < need || (wasTight.contains(key) && slack < need + hysteresis)
+        let key = ChangeKey(wayId: way.id, leg: leg, arriving: ride.tripId, departing: next.tripId,
+                            arrivingTram: mode == .luas ? ride.depart.at : nil, departingTram: nextMode == .luas ? next.depart.at : nil)
+        let tight = slack < need || (slack < need + hysteresis && wasTight.contains { $0.matches(key) })
         let candidates = legs[leg + 1]
         let missed = candidates.last { $0.depart.at < ready && $0.depart.at >= ready.addingTimeInterval(-missedWindow) }
         let fallback = candidates.firstIndex(of: next).flatMap { candidates.indices.contains($0 + 1) ? candidates[$0 + 1] : nil }
         return Judged(
             change: Change(ready: ready, slack: slack, need: need, verdict: judged ? (tight ? .tight : .enough) : nil,
-                           missed: judged ? missed : nil, fallback: fallback),
+                           missed: judged ? missed : nil, fallback: fallback,
+                           reason: judged && tight ? tightReason(ride, mode: mode, slack: slack, need: need) : nil),
+            key: key,
             tight: tight
         )
+    }
+
+    /// Why a change is tight, when its minutes do not say it: another row
+    /// may show the same minutes as enough.
+    private static func tightReason(_ ride: Ride, mode: TransportMode, slack: TimeInterval, need: TimeInterval) -> TightReason? {
+        if slack >= need { return .barely }
+        if mode == .luas {
+            return need > 3 * 60 && slack >= 3 * 60 ? .notTracked : nil
+        }
+        if ride.untracked || ride.arrive.source != .live { return slack >= 2 * 60 ? .notTracked : nil }
+        return slack >= 3 * 60 ? .tooEarly : nil
     }
 
     /// The arrival when the change after `rides[leg]` fails and its
@@ -361,30 +452,26 @@ enum ConnectionPlanner {
         return rest[rest.count - 1].arrive.at
     }
 
-    /// Drops a connection when a later leave reaches the same last ride:
-    /// leaving later gives the same result. A later one that is tight does
-    /// not replace one that is not (that is not the same result).
-    private static func dropLaterSameResult(_ connections: [Connection], tightAnyway: Set<ChangeKey>) -> [Connection] {
-        var keep: [Ride: Connection] = [:]
-        for connection in connections {
-            let last = connection.rides[connection.rides.count - 1]
-            guard let kept = keep[last] else {
-                keep[last] = connection
-                continue
-            }
-            let tightNow = connection.isTight || (!connection.judged && tightChanges(connection, tightAnyway))
-            let tightKept = kept.isTight || (!kept.judged && tightChanges(kept, tightAnyway))
-            if !tightNow || tightKept {
-                keep[last] = connection
-            }
+    /// Of the connections reaching the same last ride, keeps those no other
+    /// one beats. A later leave replaces an earlier one (same result, less
+    /// waiting) only when it is no less certain and its verdict no worse; of
+    /// two tight ones, the one with more to spare stays. When one is surer
+    /// and the other roomier, both do.
+    private static func dropSameResult(_ candidates: [Candidate]) -> [Candidate] {
+        var kept: [Candidate] = []
+        for later in candidates {
+            let rivals = kept.filter { $0.last == later.last }
+            if rivals.contains(where: { !beats(later, $0) && beats($0, later) }) { continue }
+            kept.removeAll { $0.last == later.last && beats(later, $0) }
+            kept.append(later)
         }
-        return connections.filter { keep[$0.rides[$0.rides.count - 1]] == $0 }
+        return kept
     }
 
-    private static func tightChanges(_ connection: Connection, _ tight: Set<ChangeKey>) -> Bool {
-        connection.changes.indices.contains { leg in
-            tight.contains(ChangeKey(wayId: connection.wayId, leg: leg, arriving: connection.rides[leg].tripId,
-                                     departing: connection.rides[leg + 1].tripId))
-        }
+    /// No less certain, no worse a verdict, and when both are tight, no less to spare.
+    private static func beats(_ a: Candidate, _ b: Candidate) -> Bool {
+        guard a.connection.uncertainLegs <= b.connection.uncertainLegs else { return false }
+        if a.tight.isEmpty { return true }
+        return !b.tight.isEmpty && a.tightSlack >= b.tightSlack
     }
 }

@@ -26,7 +26,7 @@ final class JourneyModel: ObservableObject {
     /// Where the camera should go once the lines are known.
     var onRegion: ((MKCoordinateRegion) -> Void)?
 
-    private let journey: Journey
+    private var journey: Journey
     private let shapes: RouteShapeService
     private let source: FocusSource
     private let clock: AppClock
@@ -34,6 +34,8 @@ final class JourneyModel: ObservableObject {
     private var isStarted = false
     private var isStopped = false
     private var isForeground = true
+    /// Route focus covers the journey.
+    private var isPaused = false
 
     private static let logger = Logger(subsystem: "com.turas", category: "JourneyModel")
 
@@ -59,6 +61,24 @@ final class JourneyModel: ObservableObject {
     func start() async {
         guard !isStarted, !isStopped else { return }
         isStarted = true
+        await loadLines()
+        guard !isStopped else { return }
+        startRefreshing()
+    }
+
+    /// The journey was edited: a way that went leaves the map.
+    func update(_ journey: Journey) async {
+        let isSameMap = Self.drawsSame(journey, self.journey)
+        self.journey = journey
+        if !isSameMap { await loadLines() }
+    }
+
+    private static func drawsSame(_ a: Journey, _ b: Journey) -> Bool {
+        a.ways.map(\.legs) == b.ways.map(\.legs)
+    }
+
+    private func loadLines() async {
+        let journey = journey
         var seen = Set<String>()
         var lines: [LegLine] = []
         for leg in journey.ways.flatMap(\.legs) where seen.insert(leg.key).inserted {
@@ -67,10 +87,9 @@ final class JourneyModel: ObservableObject {
             lines.append(LegLine(id: leg.key, mode: leg.mode, route: leg.route.name,
                                  coordinates: Self.clip(line, from: leg.from.coordinate, to: leg.to.coordinate)))
         }
-        guard !isStopped else { return }
+        guard !isStopped, Self.drawsSame(journey, self.journey) else { return } // edited meanwhile: that load draws it
         self.lines = lines
         onRegion?(Self.region(lines: lines, stops: stops))
-        startRefreshing()
     }
 
     func stop() {
@@ -82,11 +101,13 @@ final class JourneyModel: ObservableObject {
 
     /// Route focus covers the journey: the vehicles wait.
     func pause() {
+        isPaused = true
         refreshTask?.cancel()
         refreshTask = nil
     }
 
     func resume() {
+        isPaused = false
         startRefreshing()
     }
 
@@ -107,7 +128,7 @@ final class JourneyModel: ObservableObject {
 
     private func startRefreshing() {
         refreshTask?.cancel()
-        guard isStarted, isForeground else { return }
+        guard isStarted, isForeground, !isPaused else { return }
         let clock = clock
         let interval = Self.refreshInterval
         refreshTask = Task { [weak self] in

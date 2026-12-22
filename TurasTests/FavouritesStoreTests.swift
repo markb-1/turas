@@ -284,6 +284,9 @@ final class FavouritesStoreTests: XCTestCase {
         journeys[0]["arriveBy"] = "09:00"
         var ways = try XCTUnwrap(journeys[0]["ways"] as? [[String: Any]])
         ways[0]["colour"] = "blue"
+        var legs = try XCTUnwrap(ways[0]["legs"] as? [[String: Any]])
+        legs[1]["quietCarriage"] = true
+        ways[0]["legs"] = legs
         journeys[0]["ways"] = ways
         journeys.insert(["id": "F", "name": "Ferry", "ways": "not a list"], at: 0)
         object["journeys"] = journeys
@@ -305,6 +308,13 @@ final class FavouritesStoreTests: XCTestCase {
         let way = try XCTUnwrap((journeys[1]["ways"] as? [[String: Any]])?.first)
         XCTAssertEqual(way["colour"] as? String, "blue", "a way keeps its unknown field")
         XCTAssertEqual(way["walks"] as? [Int], [180])
+        let keptLegs = try XCTUnwrap(way["legs"] as? [[String: Any]])
+        XCTAssertNil(keptLegs[0]["quietCarriage"])
+        XCTAssertEqual(keptLegs[1]["quietCarriage"] as? Bool, true, "and so does a leg")
+        later.save(collegeGreen)
+        let again = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(defaults.data(forKey: FavouritesStore.savedKey))) as? [String: Any])
+        let againWay = try XCTUnwrap(((again["journeys"] as? [[String: Any]])?[1]["ways"] as? [[String: Any]])?.first)
+        XCTAssertEqual((againWay["legs"] as? [[String: Any]])?[1]["quietCarriage"] as? Bool, true, "through an unrelated save")
     }
 
     func testDefaultWalkBetweenStopsAndWayLabels() {

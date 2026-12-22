@@ -772,6 +772,17 @@ final class HomeModel: ObservableObject {
         returnToTimeline()
     }
 
+    /// The journey view's Edit, done: saved, and drawn as it is now. With
+    /// no way left the journey goes, and the view with it.
+    func updateOpenJourney(_ edited: Journey) {
+        guard edited.id == journeyId else { return }
+        guard !edited.ways.isEmpty else { return deleteOpenJourney() }
+        favourites.update(edited)
+        if let journey {
+            Task { await journey.update(edited) }
+        }
+    }
+
     /// The journey view's Edit: delete the journey and go back to Saved.
     func deleteOpenJourney() {
         guard let journey = openJourney else { return }

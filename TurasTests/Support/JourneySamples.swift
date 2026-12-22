@@ -1,7 +1,7 @@
 import Foundation
 @testable import Turas
 
-/// The spec's commute to St. Stephen's Green: way A, the 14 from Ballinteer
+/// The spec's example journey to St. Stephen's Green: way A, the 14 from Ballinteer
 /// Pk to Dundrum Luas then the Green Line from Dundrum; way B, the 116 to
 /// Balally Drive then the Green Line from Balally.
 enum JourneySamples {

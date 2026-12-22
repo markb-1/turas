@@ -54,6 +54,9 @@ final class SavedModel: ObservableObject {
     @Published private(set) var rides: [String: RidesResponse] = [:]
     /// Legs whose stops the server no longer knows (404).
     @Published private(set) var goneLegs: Set<String> = []
+    /// Legs the server cannot answer for: it has no `/rides` (one from before
+    /// journeys). Asked again on each refresh, so an update shows.
+    @Published private(set) var unsupportedLegs: Set<String> = []
     /// When some item last answered in a full refresh.
     @Published private(set) var lastUpdated: Date?
     /// When each item (by ID) last answered.
@@ -132,8 +135,8 @@ final class SavedModel: ObservableObject {
 
     // MARK: - Journeys
 
-    /// A leg's last answer, while it is under 2 minutes old: an older one
-    /// still pairs (times only), but `isStale` says so.
+    /// A leg's last answer. One over 2 minutes old still pairs, times only
+    /// (`WayPlan.staleSince`).
     func rides(for leg: Journey.Leg) -> RidesResponse? { rides[leg.key] }
 
     /// Pairs every way of the journey at `now`: the planner, fed with each
@@ -161,13 +164,11 @@ final class SavedModel: ObservableObject {
         if goneLegs.contains(leg.key) {
             return ConnectionPlanner.Leg(rides: [], served: false, mode: leg.mode, fetchedAt: answeredAt[leg.key] ?? clock.now())
         }
+        if unsupportedLegs.contains(leg.key) {
+            return ConnectionPlanner.Leg(rides: [], mode: leg.mode, fetchedAt: clock.now(), isSupported: false)
+        }
         guard let answer = rides[leg.key], let answered = answeredAt[leg.key] else { return nil }
         return ConnectionPlanner.Leg(answer, fetchedAt: answered)
-    }
-
-    /// Whether a journey's legs have all answered within 2 minutes.
-    func isStale(_ journey: Journey, now: Date) -> Bool {
-        journey.ways.flatMap(\.legs).contains { isStale(id: $0.key, now: now) }
     }
 
     // MARK: - Lifecycle
@@ -249,7 +250,7 @@ final class SavedModel: ObservableObject {
         guard isShown, isForeground else { return }
         let stops = list.stops.filter { boards[$0.id] == nil && !inFlight.contains($0.id) }
         let routes = list.routes.filter { routeArrivals[$0.id] == nil && !inFlight.contains($0.id) }
-        let legs = list.journeyLegs.filter { rides[$0.key] == nil && !goneLegs.contains($0.key) && !inFlight.contains($0.key) }
+        let legs = list.journeyLegs.filter { rides[$0.key] == nil && !goneLegs.contains($0.key) && !unsupportedLegs.contains($0.key) && !inFlight.contains($0.key) }
         guard !stops.isEmpty || !routes.isEmpty || !legs.isEmpty else { return }
         // Marked now, before the task runs: a save and a show can both ask.
         inFlight.formUnion(stops.map(\.id) + routes.map(\.id) + legs.map(\.key))
@@ -340,7 +341,11 @@ final class SavedModel: ObservableObject {
                     failures.append(error)
                 case .leg(let key, .success(let answer)):
                     rides[key] = answer
+                    unsupportedLegs.remove(key)
                     answeredAt[key] = now
+                    answered += 1
+                case .leg(let key, .failure(TurasServerError.needsServerUpdate)):
+                    unsupportedLegs.insert(key)
                     answered += 1
                 case .leg(let key, .failure(let error)):
                     if case .httpError(statusCode: 404)? = error as? TurasServerError {

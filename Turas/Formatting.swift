@@ -115,6 +115,8 @@ enum ServerErrorText {
                 default:
                     return "Network error (\(code)). Check your connection."
                 }
+            case .needsServerUpdate:
+                return "Journeys need a server update."
             case .invalidURL, .invalidResponse:
                 return "Server error. Retrying..."
             }

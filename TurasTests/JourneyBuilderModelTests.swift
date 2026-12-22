@@ -159,6 +159,59 @@ final class JourneyBuilderModelTests: XCTestCase {
         XCTAssertEqual(builder.legs.map(\.to.name), ["Dundrum Luas", "Milltown"])
     }
 
+    /// Back while a route's stops load, then another route: the first
+    /// one's stops must not land in the second's list.
+    func testStopsThatLoadLateDoNotLandInAnotherRoutesList() async throws {
+        let store = FavouritesStore(defaults: defaults)
+        _ = await makeBuilder(store) // scripts /nearby
+        let gate = Gate()
+        let builder = JourneyBuilderModel(start: start, stopsAfter: [dundrumLuasBus], nearby: nearby, loadStops: { route, _ in
+            if route.name == "44" {
+                await gate.wait()
+                return [RouteStop(id: S.dundrumBus.id, name: "Dundrum Luas", lat: S.dundrumBus.lat, lon: S.dundrumBus.lon, seq: 1, t: 0),
+                        RouteStop(id: "E", name: "Enniskerry", lat: 53.19, lon: -6.17, seq: 2, t: 900)]
+            }
+            return Self.greenInbound
+        }, stations: StationStore(source: stationSource), store: store)
+        await builder.getOff(at: builder.stopChoices[0])
+        let slow = try XCTUnwrap(builder.routeChoices.first { $0.departure.route == "44" })
+        let green = try XCTUnwrap(builder.routeChoices.first { $0.departure.route == "Green" })
+        let taking = Task { await builder.take(slow) }
+        await waitUntil { builder.pending?.route.name == "44" }
+        builder.back()
+        XCTAssertFalse(builder.isLoading, "nothing loads on the step gone back to")
+        await builder.take(green)
+        await gate.open()
+        await taking.value
+        XCTAssertEqual(builder.pending?.route.name, "Green")
+        XCTAssertEqual(builder.stopChoices.map(\.stop.name), ["Milltown", "St. Stephen's Green"])
+    }
+
+    func testRoutesThatLoadLateDoNotReplaceAnotherStopsRoutes() async {
+        let store = FavouritesStore(defaults: defaults)
+        let builder = await makeBuilder(store)
+        await nearby.holdNext()
+        let gettingOff = Task { await builder.getOff(at: builder.stopChoices[1]) }
+        await waitUntil { builder.step == .thenTake }
+        builder.back()
+        await nearby.release()
+        await gettingOff.value
+        XCTAssertEqual(builder.step, .getOff)
+        XCTAssertTrue(builder.routeChoices.isEmpty)
+        XCTAssertFalse(builder.isLoading)
+    }
+
+    func testNothingFoundSaysWhatWasSearchedAndAFailedModeIsNotNothing() async {
+        XCTAssertEqual(JourneyBuilderModel.nothingFound,
+                       "Nothing leaving in the next 90 min: no buses within 300 m, no trams or trains within 400 m.")
+        let store = FavouritesStore(defaults: defaults)
+        let builder = await makeBuilder(store)
+        for mode in TransportMode.allCases { await nearby.setResponse(.empty, for: mode) }
+        await nearby.setError(TurasServerError.httpError(statusCode: 502), for: .luas)
+        await builder.getOff(at: builder.stopChoices[1])
+        XCTAssertNotNil(builder.failure, "the trams were not searched")
+    }
+
     func testEveryModeFailingSaysSo() async {
         let store = FavouritesStore(defaults: defaults)
         let builder = await makeBuilder(store)
@@ -167,6 +220,20 @@ final class JourneyBuilderModelTests: XCTestCase {
         XCTAssertEqual(builder.step, .thenTake)
         XCTAssertNotNil(builder.failure)
         XCTAssertTrue(builder.routeChoices.isEmpty)
+    }
+
+    private actor Gate {
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func open() {
+            isOpen = true
+            waiters.forEach { $0.resume() }
+            waiters = []
+        }
     }
 
     func testStopsAfterABoardingStopByIdOrNearestPlace() {

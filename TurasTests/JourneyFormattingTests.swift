@@ -43,18 +43,64 @@ final class JourneyFormattingTests: XCTestCase {
 
     func testVerdictTexts() throws {
         let enough = try XCTUnwrap(plan(walkToStart: 0).ways[0].connections.first)
-        XCTAssertEqual(F.verdictText(enough, firstMode: .bus), "misses the 21:54 · 5 min to change")
+        XCTAssertEqual(F.verdictText(enough, way: S.viaDundrum), "misses the 21:54 · 5 min to change")
 
         let tight = try XCTUnwrap(plan(now: at(41), walkToStart: 0).ways[0].connections.first)
-        XCTAssertEqual(F.verdictText(tight, firstMode: .bus), "misses the 21:54 · Tight · 5 min · else 22:09")
+        XCTAssertEqual(F.verdictText(tight, way: S.viaDundrum), "misses the 21:54 · Tight · 5 min · too early to be sure · else the 22:09 tram")
 
         let stale = try XCTUnwrap(plan(fetched: now.addingTimeInterval(-121), walkToStart: 0).ways[0].connections.first)
-        XCTAssertNil(F.verdictText(stale, firstMode: .bus), "times only")
+        XCTAssertNil(F.verdictText(stale, way: S.viaDundrum), "times only")
 
         let ghost = Ride(tripId: "g", untracked: true, depart: .init(at: at(49), source: .timetable), arrive: .init(at: at(54), source: .timetable))
         let untracked = try XCTUnwrap(plan(fourteen: ghost, walkToStart: 0).ways[0].connections.first)
-        XCTAssertEqual(F.verdictText(untracked, firstMode: .bus), "No bus reporting · misses the 21:54 · 6 min to change",
+        XCTAssertEqual(F.verdictText(untracked, way: S.viaDundrum), "No bus reporting · misses the 21:54 · 6 min to change",
                        "a timetable bus needs 6 min, and has them")
+    }
+
+    func testVerdictsSayWhatNothingTracksAndWhyAChangeIsTight() throws {
+        func connection(_ first: Ride, trams: [Double], now: Date) throws -> ConnectionPlanner.Connection {
+            let rides = trams.map { Ride(tripId: "G\($0)", depart: .init(at: at($0), source: .live), arrive: .init(at: at($0 + 15), source: .timetable, basis: .runTime)) }
+            let way = ConnectionPlanner.Way(id: "A", legs: [.init(rides: [first], fetchedAt: now), .init(rides: rides, mode: .luas, fetchedAt: now)], walks: [120])
+            return try XCTUnwrap(ConnectionPlanner.plan([way], now: now).ways[0].connections.first)
+        }
+        func bus(_ source: DepartureSource, untracked: Bool = false) -> Ride {
+            Ride(tripId: "b", untracked: untracked, depart: .init(at: at(16), source: source), arrive: .init(at: at(24), source: source))
+        }
+        let way = S.viaDundrum
+        let realtime = try connection(bus(.realtime), trams: [32, 53], now: at(0))
+        XCTAssertEqual(F.verdictText(realtime, way: way), "Tight · 6 min · bus not tracked yet · else the 21:53 tram")
+        XCTAssertEqual(F.verdictText(realtime, way: way, short: true), "Tight · 6 min · bus not tracked yet · else the 21:53")
+        let timetable = try connection(bus(.timetable), trams: [33], now: at(0))
+        XCTAssertEqual(F.verdictText(timetable, way: way), "Bus not tracked yet · 7 min to change")
+        let ghost = try connection(bus(.timetable, untracked: true), trams: [30], now: at(0))
+        XCTAssertEqual(F.verdictText(ghost, way: way), "Tight · 4 min · no bus reporting · no later tram in the next 2 h")
+        let label = F.accessibilityLabel(realtime, way: way, journeyName: "Work", isBest: false, now: at(0))
+        XCTAssertTrue(label.contains("tight, 6 minutes to change, bus not tracked yet, else the 21:53 tram."), label)
+    }
+
+    func testALaterLegNothingReportsForSaysSo() throws {
+        let tram = Ride(tripId: "G", depart: .init(at: at(45), source: .live), arrive: .init(at: at(60), source: .timetable, basis: .runTime))
+        let ghost = Ride(tripId: "b", untracked: true, depart: .init(at: at(72), source: .timetable), arrive: .init(at: at(80), source: .timetable))
+        let planned = ConnectionPlanner.Way(id: "A", legs: [.init(rides: [tram], mode: .luas, fetchedAt: now), .init(rides: [ghost], fetchedAt: now)], walks: [120])
+        let way = Journey.Way(id: "A", legs: [S.greenFromDundrum, S.fourteen], walks: [120])
+        let connection = try XCTUnwrap(ConnectionPlanner.plan([planned], now: now).ways[0].connections.first)
+        XCTAssertEqual(F.verdictText(connection, way: way), "No bus reporting · 10 min to change")
+
+        // Two buses: which one.
+        let first = Ride(tripId: "a", depart: .init(at: at(45), source: .live), arrive: .init(at: at(50), source: .live))
+        let buses = ConnectionPlanner.Way(id: "A", legs: [.init(rides: [first], fetchedAt: now), .init(rides: [ghost], fetchedAt: now)], walks: [120])
+        let twoBuses = Journey.Way(id: "A", legs: [S.fourteen, S.oneSixteen], walks: [120])
+        let other = try XCTUnwrap(ConnectionPlanner.plan([buses], now: now).ways[0].connections.first)
+        XCTAssertEqual(F.verdictText(other, way: twoBuses), "No 116 reporting · 20 min to change")
+    }
+
+    func testOldTimesAreNeverSpokenAsLive() throws {
+        let stale = try XCTUnwrap(plan(fetched: now.addingTimeInterval(-600), walkToStart: 0).ways[0].connections.first)
+        let label = F.accessibilityLabel(stale, way: S.viaDundrum, journeyName: "Work", isBest: false, now: now)
+        XCTAssertFalse(label.contains("live"), label)
+        XCTAssertFalse(label.contains("minutes late"), label)
+        XCTAssertTrue(label.hasPrefix("Via Dundrum Luas: leave at 21:49. 14 bus at 21:49, reaches"), "no countdown: \(label)")
+        XCTAssertEqual(F.staleText(since: now.addingTimeInterval(-600), now: now), "Couldn't refresh · updated 10 min ago")
     }
 
     func testEmptyTexts() {
@@ -65,6 +111,12 @@ final class JourneyFormattingTests: XCTestCase {
         XCTAssertEqual(F.emptyText(.noRides(leg: 0, next: at(160)), way: way, now: now), "None in the next 2 h · next 23:40")
         XCTAssertEqual(F.emptyText(.noRides(leg: 0, next: nil), way: way, now: now), "No 116 in the next 2 h")
         XCTAssertEqual(F.emptyText(.noRides(leg: 1, next: nil), way: way, now: now), "No Green to change to in the next 2 h")
+        XCTAssertEqual(F.emptyText(.noneCatchable(leg: 0, tooLate: at(49), cancelled: []), way: way, now: now), "Too late to catch the 21:49 bus")
+        XCTAssertEqual(F.emptyText(.noneCatchable(leg: 0, tooLate: nil, cancelled: [at(49)]), way: way, now: now), "The 21:49 bus is cancelled")
+        XCTAssertEqual(F.emptyText(.noneCatchable(leg: 0, tooLate: at(44), cancelled: [at(49)]), way: way, now: now),
+                       "Too late to catch the 21:44 bus · the 21:49 is cancelled")
+        XCTAssertEqual(F.emptyText(.noneCatchable(leg: 1, tooLate: nil, cancelled: [at(62), at(69)]), way: way, now: now), "The next 2 trams are cancelled")
+        XCTAssertEqual(F.emptyText(.unsupported, way: way, now: now), "Journeys need a server update")
     }
 
     func testOneConnectionReadsAsOneSentence() throws {
@@ -78,7 +130,7 @@ final class JourneyFormattingTests: XCTestCase {
         let tight = try XCTUnwrap(plan(now: at(41), walkToStart: 0).ways[0].connections.first)
         let other = F.accessibilityLabel(tight, way: S.viaDundrum, journeyName: "St. Stephen's Green", isBest: false, now: at(41))
         XCTAssertTrue(other.hasPrefix("Via Dundrum Luas: leave in 8 minutes."), other)
-        XCTAssertTrue(other.contains("Green Line at 22:02, live, tight, 5 minutes to change, else 22:09."), other)
+        XCTAssertTrue(other.contains("Green Line at 22:02, live, tight, 5 minutes to change, too early to be sure, else the 22:09 tram."), other)
     }
 
     func testSpokenRoutes() {
