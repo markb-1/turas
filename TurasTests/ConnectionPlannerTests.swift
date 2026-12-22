@@ -229,6 +229,23 @@ final class ConnectionPlannerTests: XCTestCase {
         XCTAssertEqual(plan.best?.rides.first?.tripId, "G2")
     }
 
+    /// The third review's case: the estimated bus took the live one's place,
+    /// and best then moved to a live bus for the next tram.
+    func testAnEstimatedBusDoesNotReplaceALiveOne() {
+        let live = ride("live", at(3), at(9))
+        let estimated = ride("estimated", at(6), at(12), source: .realtime)
+        let later = ride("later", at(17), at(22))
+        let trams = [tram("G1", at(22)), tram("G2", at(31))]
+        let plan = Planner.plan([wayA([live, estimated, later], trams: trams, fetched: at(0))], now: at(0))
+        XCTAssertEqual(plan.ways[0].connections.map { $0.rides.map(\.tripId) }, [["live", "G1"], ["later", "G2"]])
+        XCTAssertEqual(plan.best?.rides.first?.tripId, "live")
+
+        let first = ride("first", at(3), at(9), source: .realtime)
+        let second = ride("second", at(6), at(12))
+        let other = Planner.plan([wayA([first, second], trams: trams, fetched: at(0))], now: at(0))
+        XCTAssertEqual(other.ways[0].connections.map { $0.rides[0].tripId }, ["second"], "a later live bus does replace an estimated one")
+    }
+
     func testAMissingBusDoesNotReplaceOneNotDueOutYet() {
         let paper = ride("paper", at(3), at(9), source: .timetable)
         let ghost = ride("ghost", at(6), at(12), source: .timetable, untracked: true)
@@ -296,6 +313,17 @@ final class ConnectionPlannerTests: XCTestCase {
             if let earliest = present.map(\.arrive).min() {
                 XCTAssertFalse(best.rides.contains(where: \.untracked), "run \(run)")
                 XCTAssertLessThanOrEqual(best.arrive.timeIntervalSince(earliest), 10 * 60, "run \(run)")
+            }
+            // Any bus alone: what it reaches is still listed, as surely.
+            for (way, planned) in zip(ways, plan.ways) {
+                for bus in way.legs[0]?.rides ?? [] {
+                    let alone = Planner.Way(id: way.id, legs: [leg([bus], fetched: at(0)), way.legs[1]], walks: way.walks, walkToStart: way.walkToStart)
+                    guard let connection = Planner.plan([alone], now: at(0)).ways[0].connections.first else { continue }
+                    XCTAssertTrue(planned.connections.contains { kept in
+                        kept.rides.last == connection.rides.last && kept.unsureLegs.count <= connection.unsureLegs.count
+                            && (kept.unsureLegs.count < connection.unsureLegs.count || kept.estimatedLegs <= connection.estimatedLegs)
+                    }, "run \(run): \(bus.tripId) went, and nothing as sure reaches its tram")
+                }
             }
             let rows = plan.rows(perWay: 3)
             for way in plan.ways {

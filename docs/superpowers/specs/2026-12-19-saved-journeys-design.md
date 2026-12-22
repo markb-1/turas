@@ -194,7 +194,7 @@ for each ride r1 of leg 1 (not cancelled, leaveBy = r1.depart − walkToStart �
     after  = the ride of leg 2 after r2 (the fallback)
     slack  = r2.depart − ready; repeat for leg 3 from r2.arrive
 drop a connection when a later r1 reaches the same last ride, no less certain (bus and train legs:
-    a timetable tram is as good as a forecast one) and with no worse a verdict (leave later, same
+    live, then estimated, then timetable-only; any tram is as good as another) and with no worse a verdict (leave later, same
     result); of two tight ones keep the one with more slack
 ```
 

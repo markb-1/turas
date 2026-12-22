@@ -177,7 +177,9 @@ enum JourneyFormatting {
     /// `emptyText` read alone, without the badge that names the route.
     static func emptyLabel(_ reason: ConnectionPlanner.EmptyReason, way: Journey.Way, now: Date) -> String {
         let text = emptyText(reason, way: way, now: now)
-        guard let leg = reason.leg.flatMap({ way.legs[safe: $0] }), !text.contains(RouteName.display(leg.route.name)) else { return text }
+        // "No 116 in the next 2 h" names it already.
+        if case .noRides(_, nil) = reason { return text }
+        guard let leg = reason.leg.flatMap({ way.legs[safe: $0] }) else { return text }
         let spoken = text.prefix(1).lowercased() + text.dropFirst().replacingOccurrences(of: " · ", with: ", ")
         return "\(spokenRoute(leg.route.name, mode: leg.mode)), \(spoken)"
     }
