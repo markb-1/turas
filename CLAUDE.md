@@ -63,13 +63,16 @@ Turas/
   Config.swift              Info.plist -> ServerConfig (nil -> ServerNotConfiguredView)
   Theme.swift               colour tokens (Assets.xcassets, light/dark), line colours, metrics
   Formatting.swift          departure/arrival text, VoiceOver labels, error text (unit tested)
+  JourneyFormatting.swift   journey clocks, leave text, verdicts, VoiceOver labels, bar segments
   Models/                   Vehicle, StopArrival, RouteStop, RouteShape, RouteRef, TransitRoute,
                             TransportMode, Nearby (NearbyResponse...), Search (SearchResponse...),
                             Stop (Station, StopInfo, StopDepartures, StopTarget),
                             RouteLabelling (shared operatorLabel/headsign(for:) for
                             TransitRoute and RouteSearchResult), MapLayout (pin merging,
                             names and route stop thinning by the camera's scale), Saved
-                            (SavedStop, SavedRouteStop, SavedPlace, SavedList, HomeTab)
+                            (SavedStop, SavedRouteStop, SavedPlace, SavedList, HomeTab),
+                            Journey (Journey, Way, Leg), Ride (RidesResponse, one journey leg), ConnectionPlanner
+                            (pairs a journey's legs and judges each change; pure)
   Services/
     TurasServerService      actor; the only HTTP client (x-api-key header)
     StaticDataStore         actor; routes/stops from server -> disk cache -> bundle
@@ -80,13 +83,14 @@ Turas/
     LocationService         @MainActor CLLocationManager wrapper; LocationProviding
     AppClock                now + sleep, injected into the models; ServerClockOffset
                             (server Date header minus device clock) corrects `now`
-    FavouritesStore         @MainActor recents, saved stops and routes (`turas.saved.v1`), last tab
+    FavouritesStore         @MainActor recents, saved stops, routes and journeys (`turas.saved.v1`), last tab
     StationStore            @MainActor Luas and train station lists from /stations, one fetch per mode per session
-  ViewModels/               HomeModel, NearbyModel, SearchModel, StopModel, RouteFocusModel, SavedModel
+  ViewModels/               HomeModel, NearbyModel, SearchModel, StopModel, RouteFocusModel, SavedModel,
+                            JourneyModel (the journey view's map), JourneyBuilderModel (Then…)
                             (all @MainActor)
   Views/Home/               HomeView, DepartureTimeline, SavedListView, SearchResultsView, StopView,
-                            RouteFocusView
-  Views/Components/         RouteBadge, TimeStack, DepartureCard, StopPin (and RouteStopDot),
+                            RouteFocusView, JourneyView (and JourneyEditView), JourneyBuilderView
+  Views/Components/         RouteBadge, TimeStack, DepartureCard, JourneyCard (and WayBar), StopPin (and RouteStopDot),
                             VehicleMarker, CentreMarker, ModeTabs, SearchField, PrimingCard,
                             StatusBanner, SaveStar (and SaveNoteView)
 TurasTests/                 XCTest unit tests; Fixtures/ holds the contract JSON;
@@ -108,6 +112,7 @@ Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
 | `.search` | unchanged | Routes to <query> / Routes / Stops / Places (8 each) | none (250 ms debounce) |
 | `.stop` | the same pins, centred on the stop with its pin highlighted (added if it is not among them); no marker or circle | stop name, "Stop 7602 · 240 m" (the "Stop <code>" part for bus only; Luas and train show just the distance; several bus stops say "4 stops" instead), one row per route, direction and destination with its next 3 times (`StopModel`) | `/departures` 30 s |
 | `.focus` | one direction's bundled shape (line colour, brand for buses, on a casing), its stops on that line, its vehicles, the stop | route, destination, stop, next times, ⇄ | vehicles + arrivals 30 s |
+| `.journey(id)` | each leg's part of its line (from its stop to where you get off), those stops, and leg 1's vehicles on the listed trips | name, Edit, 3 connections per way by arrival | the Saved tab's polling (`/rides` per leg), vehicles 30 s |
 
 - Map markers are anchored at their centre, so a stop's dot is on the stop. `MapLayout`
   works in screen points at the camera's scale (`metresPerPoint`, in 20% steps): pins
@@ -208,8 +213,7 @@ Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
   stop in route focus.
 - Search: when the server gives no answer (`SearchModel.serverFailed`) the list says so with
   Retry; "No matches" means it answered. Queries are cut to 64 characters, the server's limit.
-- Saved (spec: `docs/superpowers/specs/2026-12-19-saved-journeys-design.md`, step 2 built;
-  journeys are step 3): ☆ in the stop view header saves the stop (`SavedStop`: ID, members,
+- Saved (spec: `docs/superpowers/specs/2026-12-19-saved-journeys-design.md`): ☆ in the stop view header saves the stop (`SavedStop`: ID, members,
   mode), ☆ in route focus saves the route, direction, stop and the destinations its times are
   narrowed to (`RouteFocusModel.savedRoute`; none after ⇄ or from a route search result,
   which then opens with every trip, `RouteFocusTarget.listsAll`). The route star is filled
@@ -227,11 +231,11 @@ Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
   fetches only new items. Each item keeps its own answer time: one not refreshed for 2 minutes
   shows "Couldn't refresh" instead of its times, and the tab's banner says it failed only when
   every item did.
-- `turas.saved.v1` is one JSON document, `{"stops": [...], "routes": [...]}`; a missing key
-  is empty and an entry that does not decode is skipped. A write keeps what this build does
-  not know: other keys, unreadable entries in their places, and unknown fields of the entries
-  it shows (`FavouritesStore.merge`). Journeys can be added as a third key without a
-  migration, and going back to an older build loses nothing.
+- `turas.saved.v1` is one JSON document, `{"stops": [...], "routes": [...], "journeys": [...]}`;
+  a missing key is empty and an entry that does not decode is skipped. A write keeps what this
+  build does not know: other keys, unreadable entries in their places, and unknown fields of
+  the entries it shows, down into a journey's ways and legs, matched by `id`
+  (`FavouritesStore.merge`). Going back to an older build loses nothing.
 - At accessibility type sizes the mode tabs stack icon over label, and times (and the
   stop view's and route focus's titles) move under the text.
 - `testTimeStylesInLightAndDark` attaches the timeline, stop view and route focus in light
@@ -259,6 +263,71 @@ A timeline or stop view row (`NearbyDeparture.id`) is agency, route, direction a
 headsign: the server splits every mode's rows by destination, so several rows can share a
 route and direction. `/nearby` leaves out a train that ends at a station nearer than the
 row's own; `/departures` still lists it. A row opens route focus with its own headsign.
+
+### Journeys
+
+A saved journey has ways, each 2-3 legs (route, direction, from, to) with walks between
+them. `/rides` answers one leg; `ConnectionPlanner` (pure, re-run on each 5 s tick) pairs
+them. For each leg-1 ride that can still be caught (leave by = departure − walk to the
+start ≥ now − 30 s; that walk comes from the user's location within 2 km, else the saved
+one), each later leg takes its first ride leaving at or after the arrival plus the walk.
+Cancelled rides never pair. A change's spare time (slack) is judged against `need`: from
+the arriving ride's source and how far off its arrival is, live under 3 min 2 min, 3-7 3,
+7-12 4, beyond 6; realtime +1; timetable or untracked 6; after a tram (trams keep time)
+3 for a forecast one, 4 for a timetable one past the forecast. Under it the change is tight,
+and stays tight until slack clears need by 30 s (the tight set goes back in each run; a tram
+is known by its time, within 90 s, as forecast trip IDs are ordinals that move up). A
+change names the ride it just misses (leaving in the 3 min before ready) and its
+fallback (the next ride); a tight connection carries the arrival via that fallback. A
+later leave reaching the same last ride replaces an earlier one only if it is no less
+certain (`unsureLegs`: bus and train legs only, and never a missing bus for one that is
+not) and its verdict no worse; of two tight ones the one with more
+slack stays, and when one is surer and the other roomier both show. A bus or train leg that
+is untracked or timetable-only says so ("no bus reporting", "bus not tracked yet") and is
+never sure (`isSure`: no tick in its verdict, nor the journey view's big one: an unsure best
+says "best"). Best (`best(of:)`), of the judged, non-tight connections: one with an untracked
+bus (due out, not reporting) only when there is no other; of those within 10 min of the
+earliest, the surest (fewest timetable-only legs, then fewest estimated); of those the
+earliest, ties within 2 min to fewer timetable legs, then the later leave. `WayPlan.shown` is
+the way's own best, and the journey's best for the way that has it; the card shows it and
+`Plan.rows(perWay:)` always lists it. A tight change says why when its minutes do not
+(`TightReason`) and names its fallback ("else the 11:53 tram") or that there is none. Data
+over 2 min old (a way's oldest leg, `WayPlan.staleSince`) keeps its times, muted and
+without countdown or live dot, loses its verdicts and says "Couldn't refresh · updated N
+min ago".
+
+- Journeys sit first in the Saved tab (`JourneyCard`): per way its best connection (leave
+  time, legs with times, arrival, verdict) and a bar on a time axis shared by the card's
+  ways (walks dashed, waits grey, rides in the line's colour; text only at accessibility
+  sizes). A way with no connection says why (`EmptyReason`: loading, a stop no longer in the
+  timetable, no rides with the next departure, too late to catch the last one, cancelled,
+  a server without journeys, or `failed`: a leg that never answered and failed 2 refreshes in a
+  row says "Couldn't refresh"), with the route's badge, and Retry where a refresh may help.
+- `SavedModel` asks `/rides` once per distinct leg (`Journey.Leg.key`; two ways sharing a
+  leg share the request) in the same queue as stops and routes, 4 at once. A 404 with the
+  server's `{"error": ...}` means the leg left the timetable and is not asked again; any
+  other 404 is a server from before `/rides` (`TurasServerError.needsServerUpdate`):
+  "Journeys need a server update", asked again on each refresh. The planner keeps each journey's tight
+  set from run to run.
+- A card opens the journey view (`HomeModel.screen = .journey(id)`, "Back to saved"): 3
+  connections per way, ordered by arrival, the best among them; a tight one says what it misses
+  and "If missed, arrive …". A connection opens its first leg in route focus, or the leg
+  whose chip is tapped (VoiceOver actions open each leg), and back from route focus returns to the journey. Edit changes
+  the name, each walk (0-15 min), the ways' order, and deletes ways or the journey (the
+  last way deleted deletes it). The Saved tab keeps polling under the journey view.
+- Then… (route focus, when the open stop has stops after it) builds a way
+  (`JourneyBuilderModel`, a sheet over the map): where do you get off (the stops after the
+  open one), then take (`/nearby` for every mode around that stop: buses within its 300 m, trams
+  and trains within 400 m of its 800 m, leaving in the next 90 min; not the route just
+  ridden; saved routes first), get off again, then save, or Then… once more for a third leg. A way that ends
+  within 400 m of a saved journey's can join it as another way. Walks default to
+  distance × 1.3 at 1.2 m/s plus a minute. A bus leg keeps the row's destination; Luas and
+  train legs keep none.
+- Stub runs answer `/rides` for any leg; `TURAS_UITEST_JOURNEYS=1` starts with
+  `UITestStubServer.journey` saved (via Dundrum: one change made, one tight, one untracked
+  bus; via Balally: tight). `JourneySmokeTests` checks the flow and `JourneyShotsTests`
+  shoots it in light, dark and the largest text size. `TURAS_UITEST_FAIL_RIDES=N` fails the 14's
+  first N `/rides`.
 
 ## Bundled data
 
@@ -315,6 +384,7 @@ sends `x-api-key`. Dates are RFC 3339; the decoder accepts whole or fractional s
 | `fetchNearby(lat:lon:mode:)` | `GET /api/v1/nearby?lat=&lon=&mode=` -> `{stops: [{id, name, lat, lon, distance_m}], departures: [{route, agency_id, direction, headsign?, stop_id, distance_m, times: [{trip_id, at, delay, source: live\|realtime\|timetable, cancelled}]}]}`; `stops` is every stop of the mode within the radius (300 m bus, 800 m Luas/train), nearest first, at most 30 |
 | `fetchDepartures(stopIds:)` | `GET /api/v1/departures?stop_id=a[,b,...]` (up to 8) -> `{stop: {id, name, code?, lat, lon, modes}, departures: [...]}` (rows as `/nearby`, `distance_m` 0, `stop_id` the member the row leaves from, the soonest where several serve a route, direction and headsign; `stop` the first known ID; unknown IDs skipped; Luas: both platforms, a member whose forecasts fail left out); 404 `unknown stop` when none is known; 502 for a Luas stop when every forecast call failed or it has no forecast code |
 | `fetchStations(mode:)` | `GET /api/v1/stations?mode=luas\|train` -> `[{id, name, lat, lon}]` (one per Luas stop, platforms merged into the lower stop ID); 400 for bus |
+| `fetchRides(route:direction:from:to:)` | `GET /api/v1/rides?route=&direction=&from=&to=[&agency=]` -> `{from: {id, name}, to: {id, name}, mode, served, rides: [{trip_id, headsign?, cancelled, untracked, depart: {at, delay, source}, arrive: {at, source, basis: trip\|run_time}}], next_departure: {at}\|null}`: departures from `from` in the next 150 min (at most 40) timed at `to`; `served` false (no rides) when the route no longer runs from one to the other; `next_departure` only when `rides` is empty and the leg is served (within 7 days); 404 `unknown stop` (and from a server without it) |
 | `search(query:mode:near:)` | `GET /api/v1/search?q=[&mode=][&lat=&lon=]` -> `{stops: [{id, name, lat, lon, modes, stop_ids?}], routes: [{name, agency_id, agency_name?, mode, headsign_outbound?, headsign_inbound?}], routes_there?: [{name, agency_id, agency_name?, mode, direction, headsign?, headsigns, from: {id, name, lat, lon, distance_m}, to: {id, name}}]}`; with lat/lon, same-named stops of a mode within 250 m are one result (`id` the nearest, `stop_ids` nearest first) and `routes_there` (omitted when empty) lists the routes from a stop within 2 km to a stop matching the query |
 
 Errors are `{"error": "..."}`. 401/403 means a bad key, 429 the per-client rate limit
@@ -325,7 +395,7 @@ last good data and retry.
 
 ### Contract fixtures
 
-`TurasTests/Fixtures/{vehicles,arrivals,routes,stops,error,nearby,search,departures,stations}.json` are byte-identical
+`TurasTests/Fixtures/{vehicles,arrivals,routes,stops,error,nearby,search,departures,stations,rides}.json` are byte-identical
 copies of the server's `testdata/contract/*.json`, which the server's
 `TestContractFixtures` checks against its encoder. `ContractFixtureTests`
 (`TurasTests/ContractFixtureTests.swift`) decodes them here. When the server contract

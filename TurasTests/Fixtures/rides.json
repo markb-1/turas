@@ -1,0 +1,62 @@
+{
+  "from": {
+    "id": "8250DB002859",
+    "name": "Ballinteer Pk"
+  },
+  "to": {
+    "id": "8250DB002825",
+    "name": "Dundrum Luas"
+  },
+  "mode": "bus",
+  "served": true,
+  "rides": [
+    {
+      "trip_id": "6088_3824",
+      "headsign": "Dundrum Luas",
+      "cancelled": false,
+      "untracked": false,
+      "depart": {
+        "at": "2026-10-10T11:04:00Z",
+        "delay": 489,
+        "source": "live"
+      },
+      "arrive": {
+        "at": "2026-10-10T11:09:00Z",
+        "source": "live",
+        "basis": "trip"
+      }
+    },
+    {
+      "trip_id": "6088_3825",
+      "headsign": "Dundrum Luas",
+      "cancelled": true,
+      "untracked": false,
+      "depart": {
+        "at": "2026-10-10T11:19:00Z",
+        "delay": 0,
+        "source": "realtime"
+      },
+      "arrive": {
+        "at": "2026-10-10T11:25:00Z",
+        "source": "realtime",
+        "basis": "trip"
+      }
+    },
+    {
+      "trip_id": "6088_3826",
+      "cancelled": false,
+      "untracked": true,
+      "depart": {
+        "at": "2026-10-10T11:34:00Z",
+        "delay": 0,
+        "source": "timetable"
+      },
+      "arrive": {
+        "at": "2026-10-10T11:40:00Z",
+        "source": "timetable",
+        "basis": "run_time"
+      }
+    }
+  ],
+  "next_departure": null
+}

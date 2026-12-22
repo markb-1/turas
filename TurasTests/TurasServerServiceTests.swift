@@ -238,6 +238,66 @@ final class TurasServerServiceTests: XCTestCase {
         XCTAssertEqual(none, [])
     }
 
+    func testFetchRidesQueryAndDecoding() async throws {
+        StubURLProtocol.stub.set(body: try Fixture.data("rides"))
+
+        let response = try await makeService().fetchRides(
+            route: RouteRef(name: "14", agencyId: "1"), direction: 0, from: "8250DB002859", to: "8250DB002825"
+        )
+
+        XCTAssertEqual(response.rides.count, 3)
+        let url = try XCTUnwrap(StubURLProtocol.stub.recordedRequests.first?.url)
+        XCTAssertEqual(url.path, "/api/v1/rides")
+        XCTAssertEqual(url.query, "route=14&direction=0&from=8250DB002859&to=8250DB002825&agency=1")
+        let request = try XCTUnwrap(StubURLProtocol.stub.recordedRequests.first)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), "test-key")
+    }
+
+    func testFetchRidesWithoutAgencyLetsTheServerChoose() async throws {
+        StubURLProtocol.stub.set(body: Data("""
+        {"from": {"id": "8250GA00286", "name": "Dundrum"}, "to": {"id": "8250GA00317", "name": "St. Stephen's Green"},
+         "mode": "luas", "served": true, "rides": [], "next_departure": {"at": "2026-12-21T05:30:00Z"}}
+        """.utf8))
+
+        let response = try await makeService().fetchRides(
+            route: RouteRef(name: "Green"), direction: 1, from: "8250GA00286", to: "8250GA00317"
+        )
+
+        let url = try XCTUnwrap(StubURLProtocol.stub.recordedRequests.first?.url)
+        XCTAssertEqual(url.query, "route=Green&direction=1&from=8250GA00286&to=8250GA00317")
+        XCTAssertEqual(response.mode, .luas)
+        XCTAssertEqual(response.rides, [])
+        XCTAssertEqual(response.nextDeparture, ServerJSON.parseDate("2026-12-21T05:30:00Z"))
+    }
+
+    func testFetchRidesUnservedAndOlderServer() async throws {
+        StubURLProtocol.stub.set(body: Data("""
+        {"from": {"id": "A", "name": "A"}, "to": {"id": "B", "name": "B"}, "mode": "bus", "served": false, "rides": null, "next_departure": null}
+        """.utf8))
+        let service = makeService()
+        let unserved = try await service.fetchRides(route: RouteRef(name: "116"), direction: 1, from: "A", to: "B")
+        XCTAssertFalse(unserved.served)
+        XCTAssertEqual(unserved.rides, [], "null rides is none")
+        XCTAssertNil(unserved.nextDeparture)
+
+        // An unknown stop is a 404 with the server's error; a server without
+        // /rides answers with its router's.
+        StubURLProtocol.stub.set(statusCode: 404, body: Data(#"{"error": "unknown stop"}"#.utf8))
+        do {
+            _ = try await service.fetchRides(route: RouteRef(name: "116"), direction: 1, from: "A", to: "B")
+            XCTFail("expected an error")
+        } catch let error as TurasServerError {
+            XCTAssertEqual(error, .httpError(statusCode: 404))
+        }
+        StubURLProtocol.stub.set(statusCode: 404, body: Data("404 page not found".utf8))
+        do {
+            _ = try await service.fetchRides(route: RouteRef(name: "116"), direction: 1, from: "A", to: "B")
+            XCTFail("expected an error")
+        } catch let error as TurasServerError {
+            XCTAssertEqual(error, .needsServerUpdate)
+        }
+    }
+
     func testSourceProtocolsAreSatisfiedByTheService() {
         let service = makeService()
         let nearby: NearbySource = service
@@ -245,6 +305,8 @@ final class TurasServerServiceTests: XCTestCase {
         let focus: FocusSource = service
         let stop: StopSource = service
         let stations: StationSource = service
+        let rides: RideSource = service
+        XCTAssertTrue(rides is TurasServerService)
         XCTAssertTrue(nearby is TurasServerService)
         XCTAssertTrue(search is TurasServerService)
         XCTAssertTrue(focus is TurasServerService)

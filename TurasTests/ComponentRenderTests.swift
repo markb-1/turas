@@ -51,6 +51,97 @@ final class ComponentRenderTests: XCTestCase {
         render(StopPin(name: "", showsLabel: false, count: 3))
         render(RouteStopDot(tint: Theme.luasRed))
     }
+    /// A card's legs share a line while they fit whole, and take a line each
+    /// (never a cut badge or time) when three legs or large text do not.
+    func testJourneyLegsStackWhenTheLineDoesNotFit() {
+        func height(legs: Int, _ size: DynamicTypeSize) -> CGFloat {
+            let all = [JourneySamples.fourteen, JourneySamples.greenFromDundrum, JourneySamples.oneSixteen]
+            let way = Journey.Way(id: "W", legs: Array(all.prefix(legs)), walks: Array(repeating: 120, count: legs - 1), walkToStart: 180)
+            let rides = (0..<legs).map { (leg: Int) -> Ride in
+                let depart: Double = 6 + 15 * Double(leg)
+                return JourneySamples.ride("t\(leg)", departIn: depart, arriveIn: depart + 6, now: now)
+            }
+            let connection = ConnectionPlanner.Connection(wayId: "W", rides: rides, changes: [], leaveBy: now, ifMissed: nil, judged: true)
+            let view = ConnectionLegs(connection: connection, way: way, now: now, showsLeave: false).dynamicTypeSize(size)
+            let controller = UIHostingController(rootView: view)
+            let fitted = controller.sizeThatFits(in: CGSize(width: 337, height: CGFloat.greatestFiniteMagnitude))
+            XCTAssertLessThanOrEqual(fitted.width, 337.5, "\(legs) legs at \(size) stay inside the card")
+            return fitted.height
+        }
+        XCTAssertLessThan(height(legs: 2, .large), 40, "one line")
+        XCTAssertGreaterThan(height(legs: 3, .xxxLarge), 120, "a line per leg")
+    }
+
+    /// The card's states the UI stub does not reach, attached to look at:
+    /// old times, an untracked bus, the last tram, nothing to catch, and a
+    /// server from before journeys.
+    func testJourneyCardStates() throws {
+        typealias S = JourneySamples
+        func leg(_ rides: [Ride], _ mode: TransportMode = .bus, age: TimeInterval = 0, supported: Bool = true) -> ConnectionPlanner.Leg {
+            ConnectionPlanner.Leg(rides: rides, mode: mode, fetchedAt: now.addingTimeInterval(-age), isSupported: supported)
+        }
+        func trams(_ departs: Double...) -> [Ride] {
+            departs.map { S.ride("G\($0)", departIn: $0, arriveIn: $0 + 15, now: now, arriveSource: .timetable, basis: .runTime) }
+        }
+        let live = S.ride("a", departIn: 6, arriveIn: 11, now: now)
+        let ghost = S.ride("b", departIn: 6, arriveIn: 11, now: now, source: .timetable, untracked: true)
+        let states: [(String, [ConnectionPlanner.Leg], [ConnectionPlanner.Leg])] = [
+            ("old", [leg([live], age: 600), leg(trams(19, 26), .luas)], [leg([ghost]), leg(trams(20, 27), .luas)]),
+            ("last-tram", [leg([live]), leg(trams(15), .luas)], [leg([S.ride("c", departIn: 1, arriveIn: 8, now: now)]), leg(trams(20), .luas)]),
+            ("no-server", [leg([], supported: false), leg([], .luas)], [leg([S.ride("d", departIn: 6, arriveIn: 11, now: now, cancelled: true)]), leg(trams(20), .luas)]),
+        ]
+        for (name, a, b) in states {
+            let plan = ConnectionPlanner.plan([
+                ConnectionPlanner.Way(id: "A", legs: a, walks: [120], walkToStart: 180),
+                ConnectionPlanner.Way(id: "B", legs: b, walks: [240], walkToStart: 180),
+            ], now: now)
+            let renderer = ImageRenderer(content: JourneyCard(journey: S.toStephensGreen, plan: plan, now: now).frame(width: 361).padding(16).background(Theme.surface))
+            renderer.scale = 3
+            let attachment = XCTAttachment(image: try XCTUnwrap(renderer.uiImage, name))
+            attachment.name = "card-\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    /// The journey view when the best is a bus nothing tracks (it says
+    /// "best", without the tick) and the other way's bus is cancelled.
+    func testJourneyViewWithAnUnsureBest() async throws {
+        typealias S = JourneySamples
+        let suite = "ComponentRenderTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let clock = ManualClock()
+        let rides = FakeRideSource()
+        let start = clock.now
+        await rides.setResponse(S.response(S.fourteen, [S.ride("a", departIn: 6, arriveIn: 11, now: start, source: .timetable)]),
+                                route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        await rides.setResponse(S.response(S.greenFromDundrum, [S.ride("G", departIn: 21, arriveIn: 36, now: start, arriveSource: .timetable, basis: .runTime)]),
+                                route: "Green", from: S.dundrum.id, to: S.stephensGreen.id)
+        await rides.setResponse(S.response(S.oneSixteen, [S.ride("c", departIn: 9, arriveIn: 15, now: start, cancelled: true)]),
+                                route: "116", from: S.ballinteer.id, to: S.balallyBus.id)
+        let saved = SavedModel(store: store, stops: FakeStopSource(), routes: FakeFocusSource(), rides: rides, clock: clock.appClock)
+        await saved.refresh()
+        let plan = saved.plan(S.toStephensGreen, now: clock.now)
+        XCTAssertEqual(plan.best?.isSure, false)
+
+        let view = JourneyView(journey: S.toStephensGreen, saved: saved, onBack: {}, onSelectLeg: { _ in }, onUpdate: { _ in }, onDelete: {})
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 340)
+        window.rootViewController = UIHostingController(rootView: view.background(Theme.surface))
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "card-journey-unsure-best"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        window.isHidden = true
+    }
+
     func testTimelineEmptyMessageNamesTheRadius() {
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .bus), "Nothing leaving within 300 m in the next 90 min. Try another mode or move the map.")
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .luas), "Nothing leaving within 800 m in the next 90 min. Try another mode or move the map.")
@@ -83,7 +174,7 @@ final class ComponentRenderTests: XCTestCase {
         let search = SearchModel(source: FakeSearchSource(), places: NoPlaceSearch(), clock: clock.appClock)
         let store = StaticDataStore(source: EmptyStaticSource(), bundledStops: RouteStopService(stopsByRoute: [:]), cacheDirectory: nil, bundledRoutes: { [:] })
         let favourites = FavouritesStore(defaults: UserDefaults(suiteName: "ComponentRenderTests-\(UUID().uuidString)")!)
-        let saved = SavedModel(store: favourites, stops: FakeStopSource(), routes: FakeFocusSource(), clock: clock.appClock)
+        let saved = SavedModel(store: favourites, stops: FakeStopSource(), routes: FakeFocusSource(), rides: FakeRideSource(), clock: clock.appClock)
         let model = HomeModel(nearby: nearby, search: search, stations: StationStore(source: FakeStationSource()), saved: saved, location: RenderLocation(), makeFocus: { target, centre, userLocation in
             RouteFocusModel(target: target, centre: centre, userLocation: userLocation, source: FakeFocusSource(),
                             staticData: store, shapes: RouteShapeService(shapes: [:]), clock: clock.appClock, headsignLookup: [:])

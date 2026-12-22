@@ -170,7 +170,8 @@ STOPS
 
 ### Journey view (`HomeModel.screen = .journey(JourneyTarget)`)
 
-Bottom half: every way's next connections (3 per way), merged and sorted by arrival:
+Bottom half: every way's next connections (3 per way, its best always among them), merged and sorted by
+arrival:
 
 ```
 ‹ To St. Stephen's Green                                      Mon 07:24
@@ -192,19 +193,25 @@ for each ride r1 of leg 1 (not cancelled, leaveBy = r1.depart − walkToStart �
     missed = last ride of leg 2 departing in [ready − 3 min, ready)
     after  = the ride of leg 2 after r2 (the fallback)
     slack  = r2.depart − ready; repeat for leg 3 from r2.arrive
-drop a connection when a later r1 reaches the same last ride (leave later, same result)
+drop a connection when a later r1 reaches the same last ride, no less certain (bus and train legs:
+    a timetable tram is as good as a forecast one) and with no worse a verdict (leave later, same
+    result); of two tight ones keep the one with more slack
 ```
 
 - **Need (spare time a change wants)** from leg 1's arrival source and how far ahead it is, rounded up
   from the measured p90: live under 3 min out 2 min, 3-7 → 3, 7-12 → 4, 12-20 → 6, beyond 20 → 6;
   realtime without a vehicle +1 min; timetable or untracked 6. One table, unit tested, tunable from
   `/accuracy` later. Hysteresis: a change marked tight stays tight until slack clears need by 30 s.
-- **Verdicts:** `✓ N min to change` when slack ≥ need; `Tight · N min · else HH:MM` (amber,
+- **Verdicts:** `✓ N min to change` when slack ≥ need; `Tight · N min · else the HH:MM tram` (amber,
   `Theme.late`) when 0 ≤ slack < need, always with the fallback's departure; `misses the 21:54` when
-  `missed` exists. Cancelled rides never pair; an untracked leg-1 ride says "No bus reporting" and the
-  next connection is shown too.
-- **Best (✓):** earliest arrival among non-tight connections; ties within 2 min go to fewer tight or
-  timetable-only legs, then the later leave. A tight connection that arrives earlier stays above it,
+  `missed` exists. Cancelled rides never pair; an untracked bus or train
+  leg says "No bus reporting", a timetable-only one "bus not tracked yet", and neither is ever
+  ticked. A tight change says why when its minutes do not show it.
+- **Best:** of the non-tight connections, one with an untracked bus (due out, not reporting) only when
+  there is no other; a timetable-only or estimated one competes normally, and a surer one is preferred
+  only when it arrives within 10 min of the earliest. Then the earliest arrival; ties within 2 min go to
+  fewer timetable-only legs, then the later leave. Only a sure best (every bus and train tracked) gets
+  the ✓; another says "best" without it. A tight connection that arrives earlier stays above it,
   marked, with its fallback's arrival, so the cost of the gamble shows.
 - **Leave:** `leaveBy` uses the walk from the user's location to leg 1's stop when authorised and
   within 2 km (as route focus does), else the way's `walkToStart`, else the card says "21:49 from

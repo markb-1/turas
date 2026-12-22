@@ -25,7 +25,7 @@ struct SavedRoute: Codable, Hashable, Identifiable, Sendable {
 }
 
 /// What the user keeps on the device, in UserDefaults: recent routes, the
-/// saved stops and routes (`SavedList`, under `turas.saved.v1`) and the last
+/// saved stops, routes and journeys (`SavedList`, under `turas.saved.v1`) and the last
 /// home tab. Nothing here leaves the device.
 @MainActor
 final class FavouritesStore: ObservableObject {
@@ -149,6 +149,56 @@ final class FavouritesStore: ObservableObject {
         write()
     }
 
+    // MARK: - Journeys
+
+    func journey(id: String) -> Journey? {
+        saved.journeys.first { $0.id == id }
+    }
+
+    /// Adds a journey at the end (`index` puts back one taken away).
+    func save(_ journey: Journey, at index: Int? = nil) {
+        guard self.journey(id: journey.id) == nil else { return }
+        saved.journeys.insert(journey, at: min(index ?? saved.journeys.count, saved.journeys.count))
+        write()
+    }
+
+    /// Adds a way to a saved journey, after its others.
+    func add(_ way: Journey.Way, to journeyId: String) {
+        guard let index = saved.journeys.firstIndex(where: { $0.id == journeyId }) else { return }
+        saved.journeys[index].ways.append(way)
+        write()
+    }
+
+    /// Replaces a saved journey with an edited copy (renamed, a walk changed,
+    /// ways reordered or taken away). One with no ways left goes.
+    func update(_ journey: Journey) {
+        guard let index = saved.journeys.firstIndex(where: { $0.id == journey.id }) else { return }
+        if journey.ways.isEmpty {
+            saved.journeys.remove(at: index)
+        } else {
+            saved.journeys[index] = journey
+        }
+        write()
+    }
+
+    @discardableResult
+    func remove(_ journey: Journey) -> Int? {
+        guard let index = saved.journeys.firstIndex(where: { $0.id == journey.id }) else { return nil }
+        saved.journeys.remove(at: index)
+        write()
+        return index
+    }
+
+    func moveJourneys(from offsets: IndexSet, to destination: Int) {
+        saved.journeys.move(fromOffsets: offsets, toOffset: destination)
+        write()
+    }
+
+    func deleteJourneys(at offsets: IndexSet) {
+        saved.journeys.remove(atOffsets: offsets)
+        write()
+    }
+
     // MARK: - Storage
 
     /// Writes the list into the stored document without losing what this
@@ -161,6 +211,7 @@ final class FavouritesStore: ObservableObject {
             .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
         document[SavedList.CodingKeys.stops.rawValue] = Self.merge(saved.stops, into: document[SavedList.CodingKeys.stops.rawValue])
         document[SavedList.CodingKeys.routes.rawValue] = Self.merge(saved.routes, into: document[SavedList.CodingKeys.routes.rawValue])
+        document[SavedList.CodingKeys.journeys.rawValue] = Self.merge(saved.journeys, into: document[SavedList.CodingKeys.journeys.rawValue])
         if let data = try? JSONSerialization.data(withJSONObject: document, options: [.sortedKeys]) {
             defaults.set(data, forKey: Self.savedKey)
         }
@@ -193,14 +244,31 @@ final class FavouritesStore: ObservableObject {
         return merged
     }
 
-    /// `ours` over `theirs`: objects in both merge, anything else is ours.
+    /// `ours` over `theirs`: objects in both merge, as do the objects of two
+    /// lists matched by their "id" (a journey's ways), or by place when they
+    /// are the same legs (a way's never change); anything else is ours.
     private nonisolated static func deepMerge(_ ours: [String: Any], over theirs: [String: Any]) -> [String: Any] {
         theirs.merging(ours) { old, new in
             if let old = old as? [String: Any], let new = new as? [String: Any] {
                 return deepMerge(new, over: old)
             }
+            if let old = old as? [[String: Any]], let new = new as? [[String: Any]], new.allSatisfy({ $0["id"] is String }) {
+                let byId = Dictionary(old.compactMap { item in (item["id"] as? String).map { ($0, item) } }) { first, _ in first }
+                return new.map { item in deepMerge(item, over: byId[item["id"] as? String ?? ""] ?? [:]) }
+            }
+            if let old = old as? [[String: Any]], let new = new as? [[String: Any]], old.count == new.count,
+               zip(old, new).allSatisfy(isSameLeg) {
+                return zip(new, old).map { deepMerge($0, over: $1) }
+            }
             return new
         }
+    }
+
+    /// Two stored legs between the same stops (legs have no ID of their own).
+    private nonisolated static func isSameLeg(_ a: [String: Any], _ b: [String: Any]) -> Bool {
+        func stop(_ leg: [String: Any], _ end: String) -> String? { (leg[end] as? [String: Any])?["id"] as? String }
+        guard let from = stop(a, "from"), let to = stop(a, "to") else { return false }
+        return from == stop(b, "from") && to == stop(b, "to")
     }
 
     private static func load(_ key: String, from defaults: UserDefaults) -> [SavedRoute] {
