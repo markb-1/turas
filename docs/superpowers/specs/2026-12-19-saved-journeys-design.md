@@ -6,9 +6,10 @@ design's pairing in the app. Checked against production on Sat 19 Dec 21:35 and 
 
 ## Why
 
-The user commutes from Ballinteer to St Stephen's Green two ways: the 14 to Dundrum Luas then the
-Green Line, or the 116 to Balally then the Green Line. At the door the question is "which way, when
-do I leave, will the bus make the tram?" Today that takes three screens and mental arithmetic.
+Many trips take two vehicles, often with a choice of ways: a bus to one Luas stop, or a different
+bus to another. The examples below use the 14 to Dundrum Luas or the 116 to Balally, then the Green
+Line. The question before leaving is "which way, when do I leave, will the bus make the tram?" Today
+that takes three screens and mental arithmetic.
 
 ## Goals, non-goals, anti-goals
 
@@ -227,9 +228,3 @@ bus at 21:49, live, 8 minutes late, reaches Dundrum Luas 21:54. Misses the 21:54
 3. **App: journeys** (models, `/rides` client and fixture, `ConnectionPlanner`, Saved cards with
    bars, Then… builder, journey view), after 1 is deployed and 2 merged. UI stub answers rides for
    journeys A and B including one tight change and one untracked bus; screenshots light and dark.
-
-## Open questions for the user (none blocks the build)
-
-- Which Ballinteer stop do you use? The designers found the 14 and 116 share seven (Ballinteer Pk,
-  Ballinteer Ave, ...); the builder lets you pick, so this is only for the worked examples.
-- The timetable has one 116 towards town per weekday (07:46). Is that the one you take?
