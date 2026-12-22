@@ -57,7 +57,10 @@ final class ComponentRenderTests: XCTestCase {
         func height(legs: Int, _ size: DynamicTypeSize) -> CGFloat {
             let all = [JourneySamples.fourteen, JourneySamples.greenFromDundrum, JourneySamples.oneSixteen]
             let way = Journey.Way(id: "W", legs: Array(all.prefix(legs)), walks: Array(repeating: 120, count: legs - 1), walkToStart: 180)
-            let rides = (0..<legs).map { JourneySamples.ride("t\($0)", departIn: Double(6 + 15 * $0), arriveIn: Double(12 + 15 * $0), now: now) }
+            let rides = (0..<legs).map { (leg: Int) -> Ride in
+                let depart: Double = 6 + 15 * Double(leg)
+                return JourneySamples.ride("t\(leg)", departIn: depart, arriveIn: depart + 6, now: now)
+            }
             let connection = ConnectionPlanner.Connection(wayId: "W", rides: rides, changes: [], leaveBy: now, ifMissed: nil, judged: true)
             let view = ConnectionLegs(connection: connection, way: way, now: now, showsLeave: false).dynamicTypeSize(size)
             let controller = UIHostingController(rootView: view)
