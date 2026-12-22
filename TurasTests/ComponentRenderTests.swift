@@ -101,6 +101,44 @@ final class ComponentRenderTests: XCTestCase {
         }
     }
 
+    /// The journey view when the best is a bus nothing tracks (it says
+    /// "best", without the tick) and the other way's bus is cancelled.
+    func testJourneyViewWithAnUnsureBest() async throws {
+        typealias S = JourneySamples
+        let suite = "ComponentRenderTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let clock = ManualClock()
+        let rides = FakeRideSource()
+        let start = clock.now
+        await rides.setResponse(S.response(S.fourteen, [S.ride("a", departIn: 6, arriveIn: 11, now: start, source: .timetable)]),
+                                route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        await rides.setResponse(S.response(S.greenFromDundrum, [S.ride("G", departIn: 21, arriveIn: 36, now: start, arriveSource: .timetable, basis: .runTime)]),
+                                route: "Green", from: S.dundrum.id, to: S.stephensGreen.id)
+        await rides.setResponse(S.response(S.oneSixteen, [S.ride("c", departIn: 9, arriveIn: 15, now: start, cancelled: true)]),
+                                route: "116", from: S.ballinteer.id, to: S.balallyBus.id)
+        let saved = SavedModel(store: store, stops: FakeStopSource(), routes: FakeFocusSource(), rides: rides, clock: clock.appClock)
+        await saved.refresh()
+        let plan = saved.plan(S.toStephensGreen, now: clock.now)
+        XCTAssertEqual(plan.best?.isSure, false)
+
+        let view = JourneyView(journey: S.toStephensGreen, saved: saved, onBack: {}, onSelectLeg: { _ in }, onUpdate: { _ in }, onDelete: {})
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 340)
+        window.rootViewController = UIHostingController(rootView: view.background(Theme.surface))
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "card-journey-unsure-best"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        window.isHidden = true
+    }
+
     func testTimelineEmptyMessageNamesTheRadius() {
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .bus), "Nothing leaving within 300 m in the next 90 min. Try another mode or move the map.")
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .luas), "Nothing leaving within 800 m in the next 90 min. Try another mode or move the map.")

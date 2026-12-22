@@ -37,6 +37,7 @@ enum UITestStubServer {
         case "/api/v1/departures":
             return departures(stopIds: (value("stop_id") ?? "").split(separator: ",").map(String.init))
         case "/api/v1/rides":
+            if value("route") == "14", ridesFailures.takeOne() { return (503, #"{"error": "loading schedule"}"#) }
             return (200, rides(route: value("route") ?? "", from: value("from") ?? "", to: value("to") ?? ""))
         default:
             return (404, #"{"error": "not stubbed"}"#)
@@ -285,6 +286,23 @@ enum UITestStubServer {
     }
 
     // MARK: - Journeys
+
+    /// How many more of the 14's `/rides` fail (`TURAS_UITEST_FAIL_RIDES`),
+    /// for the card of a leg that has never answered.
+    private static let ridesFailures = Countdown(Int(ProcessInfo.processInfo.environment["TURAS_UITEST_FAIL_RIDES"] ?? "") ?? 0)
+
+    private final class Countdown: @unchecked Sendable {
+        private let lock = NSLock()
+        private var left: Int
+        init(_ count: Int) { left = count }
+        func takeOne() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard left > 0 else { return false }
+            left -= 1
+            return true
+        }
+    }
 
     /// The saved journey a stub run starts with when `TURAS_UITEST_JOURNEYS=1`:
     /// the 14 to Dundrum Luas then the Green, or the 116 to Balally Drive

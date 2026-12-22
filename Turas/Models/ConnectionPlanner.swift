@@ -54,8 +54,11 @@ enum ConnectionPlanner {
         /// Seconds from where the user is to leg 1's stop (`startWalk`);
         /// nil when unknown, and then nothing has a leave time.
         let walkToStart: TimeInterval?
+        /// The legs with no answer yet whose requests keep failing.
+        let failingLegs: Set<Int>
 
-        init(id: String, legs: [Leg?], walks: [TimeInterval], walkToStart: TimeInterval? = nil) {
+        init(id: String, legs: [Leg?], walks: [TimeInterval], walkToStart: TimeInterval? = nil, failingLegs: Set<Int> = []) {
+            self.failingLegs = failingLegs
             self.id = id
             self.legs = legs
             self.walks = walks
@@ -134,6 +137,10 @@ enum ConnectionPlanner {
         /// Legs that rest on the timetable alone (or on a vehicle that is
         /// not reporting).
         var uncertainLegs: Int { rides.filter { $0.untracked || $0.depart.source == .timetable }.count }
+        /// A leg's bus or train should be running and nothing reports for it.
+        var isMissing: Bool { rides.contains(where: \.untracked) }
+        /// Bus and train legs known from trip updates, with no vehicle.
+        var estimatedLegs: Int { rides.indices.filter { !rides[$0].untracked && rides[$0].depart.source == .realtime && modes[safe: $0] != .luas }.count }
         /// The bus and train legs nothing tracks (yet): each says so, and
         /// the connection is never sure, whatever its slack. A timetable
         /// tram is not held against it: trams keep time.
@@ -161,6 +168,16 @@ enum ConnectionPlanner {
         case noneCatchable(leg: Int, tooLate: Date?, cancelled: [Date])
         /// The server has no journeys (`Leg.isSupported`).
         case unsupported
+        /// A leg has never answered and its requests keep failing.
+        case failed(leg: Int)
+
+        /// The leg to name.
+        var leg: Int? {
+            switch self {
+            case .notServed(let leg), .noRides(let leg, _), .noneCatchable(let leg, _, _), .failed(let leg): return leg
+            case .waiting, .unsupported: return nil
+            }
+        }
     }
 
     struct WayPlan: Equatable, Sendable {
@@ -172,6 +189,10 @@ enum ConnectionPlanner {
         /// When the way's oldest answer arrived, once it is over
         /// `staleAfter` old; nil while every leg is fresh.
         var staleSince: Date?
+        /// The way's best connection: the journey's when it is this way's.
+        var best: Connection?
+        /// The one connection to show for the way: its best, else its first.
+        var shown: Connection? { best ?? connections.first }
     }
 
     /// Identifies a change from one run to the next, for hysteresis.
@@ -208,11 +229,26 @@ enum ConnectionPlanner {
         /// The oldest answer of all ways, once it is too old to judge by.
         var staleSince: Date? { ways.compactMap(\.staleSince).min() }
 
-        /// Every way's connections, by arrival, then the later leave.
-        var byArrival: [Connection] {
-            ways.flatMap(\.connections).sorted {
-                $0.arrive != $1.arrive ? $0.arrive < $1.arrive : $0.depart > $1.depart
+        /// The connections to list, by arrival: the first `count` of each
+        /// way, its `shown` one always among them.
+        func rows(perWay count: Int) -> [Connection] {
+            var listed = Set<String>()
+            for way in ways {
+                let first = Self.sorted(way.connections).prefix(count)
+                listed.formUnion(first.map(\.id))
+                if let shown = way.shown, !listed.contains(shown.id), let last = first.last {
+                    listed.remove(last.id)
+                    listed.insert(shown.id)
+                }
             }
+            return byArrival.filter { listed.contains($0.id) }
+        }
+
+        /// Every way's connections, by arrival, then the later leave.
+        var byArrival: [Connection] { Self.sorted(ways.flatMap(\.connections)) }
+
+        private static func sorted(_ connections: [Connection]) -> [Connection] {
+            connections.sorted { $0.arrive != $1.arrive ? $0.arrive < $1.arrive : $0.depart > $1.depart }
         }
     }
 
@@ -230,6 +266,8 @@ enum ConnectionPlanner {
     static let staleAfter: TimeInterval = 2 * 60
     /// Arrivals within this of the earliest count as a tie for best.
     static let bestTie: TimeInterval = 2 * 60
+    /// A surer connection is preferred to the earliest when it arrives within this of it.
+    static let surerWithin: TimeInterval = 10 * 60
     /// The user's own location sets the walk to leg 1 only within this.
     static let startWalkReach: Double = 2_000
 
@@ -283,12 +321,16 @@ enum ConnectionPlanner {
     /// Plans every way of a journey and picks the best connection.
     static func plan(_ ways: [Way], now: Date, wasTight: Set<ChangeKey> = []) -> Plan {
         var tight = Set<ChangeKey>()
-        let plans = ways.map { way in
+        var plans = ways.map { way in
             let (plan, wayTight) = self.plan(way, now: now, wasTight: wasTight)
             tight.formUnion(wayTight)
             return plan
         }
-        return Plan(ways: plans, best: best(of: plans.flatMap(\.connections)), tight: tight)
+        let best = best(of: plans.flatMap(\.connections))
+        // The best way's card shows the journey's best, not its own (each is
+        // measured from its own earliest arrival).
+        if let best, let index = plans.firstIndex(where: { $0.wayId == best.wayId }) { plans[index].best = best }
+        return Plan(ways: plans, best: best, tight: tight)
     }
 
     /// Plans one way: for each catchable ride of leg 1, the first ride of
@@ -300,7 +342,9 @@ enum ConnectionPlanner {
         }
         guard !way.legs.isEmpty else { return empty(.waiting) }
         let loaded = way.legs.compactMap { $0 }
-        guard loaded.count == way.legs.count else { return empty(.waiting) }
+        guard loaded.count == way.legs.count else {
+            return empty(way.legs.indices.first { way.legs[$0] == nil && way.failingLegs.contains($0) }.map { .failed(leg: $0) } ?? .waiting)
+        }
         if loaded.contains(where: { !$0.isSupported }) { return empty(.unsupported) }
         if let leg = loaded.firstIndex(where: { !$0.served }) { return empty(.notServed(leg: leg)) }
 
@@ -353,22 +397,30 @@ enum ConnectionPlanner {
             guard cancelled.isEmpty else { return empty(.noneCatchable(leg: leg, tooLate: nil, cancelled: cancelled)) }
             return empty(.noRides(leg: leg, next: loaded[leg].nextDeparture))
         }
-        return (WayPlan(wayId: way.id, connections: dropSameResult(candidates).map(\.connection), empty: nil, staleSince: staleSince),
+        let connections = dropSameResult(candidates).map(\.connection)
+        return (WayPlan(wayId: way.id, connections: connections, empty: nil, staleSince: staleSince, best: best(of: connections)),
                 Set(candidates.flatMap(\.tight).map(\.key)))
     }
 
-    /// The best connection: the earliest arrival among those that are sure
-    /// (judged, not tight, every bus and train tracked), or when none is,
-    /// among those judged and not tight. Arrivals within 2 min of it tie; a
-    /// tie goes to fewer legs on the timetable alone, then the later leave. A tight connection is never
-    /// best, even arriving earlier: it shows above the best, marked, with
-    /// what missing it costs (`ifMissed`).
+    /// The best connection, of those judged and not tight; one with a bus
+    /// that should be out and is not reporting only when there is no other.
+    /// Of those arriving within 10 min of the earliest, the surest (fewest
+    /// bus and train legs on the timetable alone, then fewest estimated).
+    /// Of the equally sure, the earliest arrival; within 2 min of it a tie,
+    /// which goes to fewer timetable legs of any mode, then the later leave.
+    /// A tight connection is never best, even arriving earlier: it shows
+    /// above the best, marked, with what missing it costs (`ifMissed`).
     static func best(of connections: [Connection]) -> Connection? {
         let possible = connections.filter { $0.judged && !$0.isTight }
-        let tracked = possible.filter(\.isSure)
-        let sure = tracked.isEmpty ? possible : tracked
-        guard let earliest = sure.map(\.arrive).min() else { return nil }
-        return sure.filter { $0.arrive <= earliest.addingTimeInterval(bestTie) }.min { a, b in
+        let present = possible.filter { !$0.isMissing }
+        let pool = present.isEmpty ? possible : present
+        guard let earliest = pool.map(\.arrive).min() else { return nil }
+        let near = pool.filter { $0.arrive <= earliest.addingTimeInterval(surerWithin) }
+        func doubt(_ connection: Connection) -> (Int, Int) { (connection.unsureLegs.count, connection.estimatedLegs) }
+        guard let least = near.map(doubt).min(by: <) else { return nil }
+        let surest = near.filter { doubt($0) == least }
+        guard let first = surest.map(\.arrive).min() else { return nil }
+        return surest.filter { $0.arrive <= first.addingTimeInterval(bestTie) }.min { a, b in
             if a.uncertainLegs != b.uncertainLegs { return a.uncertainLegs < b.uncertainLegs }
             let (leaveA, leaveB) = (a.leaveBy ?? a.depart, b.leaveBy ?? b.depart)
             if leaveA != leaveB { return leaveA > leaveB }
@@ -468,9 +520,11 @@ enum ConnectionPlanner {
         return kept
     }
 
-    /// No less certain, no worse a verdict, and when both are tight, no less to spare.
+    /// No less certain (a timetable tram is as good as a forecast one; a
+    /// missing bus is worse than one not due out yet), no worse a verdict,
+    /// and when both are tight, no less to spare.
     private static func beats(_ a: Candidate, _ b: Candidate) -> Bool {
-        guard a.connection.uncertainLegs <= b.connection.uncertainLegs else { return false }
+        guard a.connection.unsureLegs.count <= b.connection.unsureLegs.count, !a.connection.isMissing || b.connection.isMissing else { return false }
         if a.tight.isEmpty { return true }
         return !b.tight.isEmpty && a.tightSlack >= b.tightSlack
     }

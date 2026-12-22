@@ -95,6 +95,27 @@ final class JourneySmokeTests: XCTestCase {
                        "not the 14 to Dundrum Luas")
     }
 
+    /// The 14 never answers for two refreshes (30 s): the card says so, and
+    /// its own Retry (a button on the card's button) asks again.
+    func testALegThatNeverLoadsOffersRetryOnTheCard() {
+        app.launchEnvironment["TURAS_UITEST_JOURNEYS"] = "1"
+        app.launchEnvironment["TURAS_UITEST_FAIL_RIDES"] = "2"
+        launch()
+        tap("home.tab.saved")
+        let card = element("saved.journey.stub-journey")
+        XCTAssertTrue(card.waitForExistence(timeout: timeout))
+        let failed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Via Dundrum Luas: 14 bus, couldn't refresh"), object: card)
+        XCTAssertEqual(XCTWaiter().wait(for: [failed], timeout: 45), .completed, card.label)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "card-failed-light"
+        shot.lifetime = .keepAlways
+        add(shot)
+        // [14] Couldn't refresh  Retry, on the first way's second line.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 205, dy: 82)).tap()
+        XCTAssertTrue(waitForLabel(card, containing: "14 bus at"), card.label)
+        XCTAssertFalse(element("journey.panel").exists, "Retry does not open the journey")
+    }
+
     func testDeletingEveryWayGoesBackToSaved() {
         app.launchEnvironment["TURAS_UITEST_JOURNEYS"] = "1"
         launch()

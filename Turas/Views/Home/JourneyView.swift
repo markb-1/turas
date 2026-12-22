@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The journey view's panel: every way's next connections (3 per way),
-/// merged and sorted by arrival, the best ticked; a tight one arriving
+/// merged and sorted by arrival, the best among them, ticked when sure; a tight one arriving
 /// earlier stays above it, marked, with where missing it lands. A way with
 /// nothing pairing follows, greyed, with the reason. Tapping a leg opens
 /// route focus for it. Edit renames, changes walks and deletes ways.
@@ -91,11 +91,6 @@ struct JourneyView: View {
 
     private func rows(now: Date) -> some View {
         let plan = saved.plan(journey, now: now)
-        var perWay: [String: Int] = [:]
-        let shown = plan.byArrival.filter { connection in
-            perWay[connection.wayId, default: 0] += 1
-            return perWay[connection.wayId, default: 0] <= Self.connectionsPerWay
-        }
         let empty = plan.ways.filter { $0.connections.isEmpty }
         return VStack(spacing: Theme.cardSpacing) {
             // Dated from the journey's oldest leg: the tab's other items may be fresh.
@@ -103,7 +98,7 @@ struct JourneyView: View {
                 StatusBanner(kind: .warning, message: JourneyFormatting.staleText(since: since, now: now),
                              actionTitle: "Retry", action: saved.retry)
             }
-            ForEach(shown) { connection in
+            ForEach(plan.rows(perWay: Self.connectionsPerWay)) { connection in
                 if let way = journey.ways.first(where: { $0.id == connection.wayId }) {
                     ConnectionRow(connection: connection, way: way, journeyName: journey.name,
                                   isBest: plan.best?.id == connection.id, now: now, onSelectLeg: onSelectLeg)
@@ -124,14 +119,26 @@ struct JourneyView: View {
                 Text(way.label)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.muted)
-                Text(text)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    if let leg = reason.leg.flatMap({ way.legs[safe: $0] }) {
+                        RouteBadge(route: leg.route.name, mode: leg.mode)
+                            .fixedSize()
+                            .opacity(0.6)
+                    }
+                    Text(text)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(JourneyFormatting.emptyLabel(reason, way: way, now: now))
+                }
             }
             Spacer(minLength: 0)
             if case .notServed = reason {
                 Button("Edit") { isEditing = true }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.brand)
+            } else if case .failed = reason {
+                Button("Retry", action: saved.retry)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.brand)
             }
@@ -144,7 +151,7 @@ struct JourneyView: View {
     }
 }
 
-/// One connection in the journey view: its arrival (ticked when best),
+/// One connection in the journey view: its arrival (ticked when best and sure),
 /// way and leave time, each leg's departure (tap one for route focus), and
 /// the verdict on the change.
 private struct ConnectionRow: View {
@@ -182,15 +189,17 @@ private struct ConnectionRow: View {
         VStack(alignment: .leading, spacing: 6) {
             if typeSize.isAccessibilitySize {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if isBest { tick }
+                    if isTicked { tick }
                     arrival
                 }
                 wayLabel
+                if isBest, !isTicked { bestLabel }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    tick.opacity(isBest ? 1 : 0)
+                    tick.opacity(isTicked ? 1 : 0)
                     arrival
                     wayLabel
+                    if isBest, !isTicked { bestLabel }
                     Spacer(minLength: 0)
                 }
             }
@@ -206,6 +215,16 @@ private struct ConnectionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+
+    /// Best and sure. A best with a bus nothing tracks is only the best there
+    /// is: it says so, without the tick.
+    private var isTicked: Bool { isBest && connection.isSure }
+
+    private var bestLabel: some View {
+        Text("best")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.brand)
     }
 
     private var tick: some View {

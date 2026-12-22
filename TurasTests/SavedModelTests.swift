@@ -513,6 +513,26 @@ final class SavedJourneyTests: XCTestCase {
         XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now).staleSince, answered, "the 14's answer, not the tab's")
     }
 
+    func testALegThatKeepsFailingFromTheStartSaysSo() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        await rides.setError(URLError(.timedOut), route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        let model = makeModel(store, rides: rides)
+        await model.refresh()
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now).ways[0].empty, .waiting, "one failure: the next refresh may answer")
+        await model.refresh()
+        XCTAssertEqual(model.plan(S.toStephensGreen, now: clock.now).ways[0].empty, .failed(leg: 0))
+        XCTAssertEqual(model.status, .loaded, "the other legs answered")
+        await rides.setError(nil, route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        await model.refresh()
+        XCTAssertNil(model.plan(S.toStephensGreen, now: clock.now).ways[0].empty)
+        await rides.setError(URLError(.timedOut), route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        await model.refresh()
+        await model.refresh()
+        XCTAssertNil(model.plan(S.toStephensGreen, now: clock.now).ways[0].empty, "it has answered: its times stay")
+    }
+
     func testAGoneLegDoesNotMakeTheJourneyOld() async {
         let store = FavouritesStore(defaults: defaults)
         store.save(S.toStephensGreen)

@@ -219,6 +219,93 @@ final class ConnectionPlannerTests: XCTestCase {
         XCTAssertEqual(plan.ways[0].connections.map { $0.rides.map(\.tripId) }, [["live", "G1"]])
     }
 
+    func testALaterTimetableTramReplacesAForecastOne() {
+        // The review's case: tram then bus. Trams keep time, so the later
+        // one, still past the forecast, gives the same result.
+        let trams = Planner.Leg(rides: [tram("G1", at(33)), tram("G2", at(43), forecast: false)], mode: .luas, fetchedAt: at(0))
+        let bus = Planner.Leg(rides: [ride("b", at(65), at(80))], fetchedAt: at(0))
+        let plan = Planner.plan([Planner.Way(id: "L", legs: [trams, bus], walks: [60])], now: at(0))
+        XCTAssertEqual(plan.ways[0].connections.map { $0.rides.map(\.tripId) }, [["G2", "b"]])
+        XCTAssertEqual(plan.best?.rides.first?.tripId, "G2")
+    }
+
+    func testAMissingBusDoesNotReplaceOneNotDueOutYet() {
+        let paper = ride("paper", at(3), at(9), source: .timetable)
+        let ghost = ride("ghost", at(6), at(12), source: .timetable, untracked: true)
+        let plan = Planner.plan([wayA([paper, ghost], trams: [tram("G1", at(20)), tram("G2", at(27))], fetched: at(0))], now: at(0))
+        XCTAssertEqual(plan.ways[0].connections.map { $0.rides.map(\.tripId) }, [["paper", "G1"]])
+        XCTAssertEqual(plan.best?.rides.first?.tripId, "paper")
+    }
+
+    func testTheRowsAlwaysHoldEachWaysBest() throws {
+        // Three tight buses, then one with time to spare.
+        let buses = [ride("a", at(5), at(10)), ride("b", at(15), at(20)), ride("c", at(25), at(30)), ride("d", at(35), at(40))]
+        let trams = [tram("G1", at(13)), tram("G2", at(23)), tram("G3", at(33)), tram("G4", at(55))]
+        let plan = Planner.plan([wayA(buses, trams: trams, fetched: at(0))], now: at(0))
+        XCTAssertEqual(plan.best?.rides.first?.tripId, "d")
+        XCTAssertEqual(plan.rows(perWay: 3).map { $0.rides[0].tripId }, ["a", "b", "d"], "the best in place of the third")
+        XCTAssertEqual(plan.rows(perWay: 4).count, 4)
+    }
+
+    /// The card shows one connection per way: for the best way, the journey's best.
+    func testTheBestWayShowsTheJourneysBest() throws {
+        // Alone, way A's timetable bus (arrives 50) gives way to its live one
+        // (60, within 10 min). Way B's live arrival at 45 is best overall.
+        let trams = [tram("G1", at(35)), tram("G2", at(45))]
+        let a = wayA([ride("paper", at(15), at(20), source: .timetable), ride("live", at(27), at(34))], trams: trams, fetched: at(0))
+        let b = Planner.Way(id: "B", legs: [leg([ride("sure", at(16), at(18))], fetched: at(0)), leg([tram("B1", at(30))], mode: .luas, fetched: at(0))], walks: [60])
+        let plan = Planner.plan([a, b], now: at(0))
+        XCTAssertEqual(plan.best?.wayId, "B")
+        XCTAssertEqual(plan.ways[0].shown?.rides[0].tripId, "live")
+        XCTAssertEqual(plan.ways[1].shown, plan.best)
+    }
+
+    /// Random timetables: whatever comes, the best is never tight, never a
+    /// missing bus while another connection is not tight, never over 10 min
+    /// after the earliest that counts, and always listed and on its card.
+    func testBestHoldsItsRulesOnRandomTimetables() {
+        var seed: UInt64 = 12
+        func random(_ range: ClosedRange<Int>) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return range.lowerBound + Int((seed >> 33) % UInt64(range.count))
+        }
+        for run in 0..<3_000 {
+            let ways = (0..<2).map { way in
+                var minute = random(0...10)
+                let buses = (0..<8).map { index in
+                    minute += random(3...15)
+                    let source = [DepartureSource.live, .realtime, .timetable][random(0...2)]
+                    return ride("\(way)b\(index)", at(minute), at(minute + random(4...9)), source: source,
+                                cancelled: random(0...9) == 0, untracked: source == .timetable && random(0...2) == 0)
+                }
+                var next = random(5...15)
+                let trams = (0..<12).map { index in
+                    next += random(4...15)
+                    return tram("\(way)t\(index)", at(next), forecast: index < 4)
+                }
+                return Planner.Way(id: "\(way)", legs: [leg(buses, fetched: at(0)), leg(trams, mode: .luas, fetched: at(0))], walks: [120], walkToStart: 60)
+            }
+            let plan = Planner.plan(ways, now: at(0))
+            let possible = plan.ways.flatMap(\.connections).filter { !$0.isTight }
+            guard let best = plan.best else {
+                XCTAssertTrue(possible.isEmpty, "run \(run)")
+                continue
+            }
+            let present = possible.filter { !$0.rides.contains(where: \.untracked) }
+            XCTAssertFalse(best.isTight, "run \(run)")
+            if let earliest = present.map(\.arrive).min() {
+                XCTAssertFalse(best.rides.contains(where: \.untracked), "run \(run)")
+                XCTAssertLessThanOrEqual(best.arrive.timeIntervalSince(earliest), 10 * 60, "run \(run)")
+            }
+            let rows = plan.rows(perWay: 3)
+            for way in plan.ways {
+                if let shown = way.shown { XCTAssertTrue(rows.contains(shown), "run \(run): the card's connection is listed") }
+                XCTAssertLessThanOrEqual(rows.filter { $0.wayId == way.wayId }.count, 3)
+                if way.wayId == best.wayId { XCTAssertEqual(way.shown, best, "run \(run)") }
+            }
+        }
+    }
+
     func testNeitherReplacesTheOtherWhenOneIsSurerAndTheOtherRoomier() {
         // Untracked with 9 min to spare, then live but tight: both show.
         let rides = [ride("ghost", at(3), at(9), source: .timetable, untracked: true), ride("live", at(11), at(17))]
@@ -241,7 +328,7 @@ final class ConnectionPlannerTests: XCTestCase {
         XCTAssertEqual(connection.changes.first?.verdict, .enough)
         XCTAssertEqual(connection.unsureLegs, [1])
         XCTAssertFalse(connection.isSure)
-        XCTAssertEqual(both.best?.wayId, "T", "a tracked option exists")
+        XCTAssertEqual(both.best?.wayId, "T", "a bus that is out exists")
         XCTAssertEqual(Planner.plan([unsure], now: at(43)).best?.wayId, "U", "the only one there is")
         // A timetable tram past the forecast is not held against a way.
         let lateTram = wayA(trams: [tram("G9", at(66), forecast: false)])
@@ -411,9 +498,29 @@ final class ConnectionPlannerTests: XCTestCase {
         XCTAssertEqual(Planner.best(of: [earliest, tooLate])?.wayId, "A", "73 is more than 2 min after 70")
         XCTAssertNil(Planner.best(of: []))
 
-        let paperBus = connection("P", leave: 40, arrive: 60, bus: .timetable)
-        XCTAssertEqual(Planner.best(of: [paperBus, tooLate])?.wayId, "D", "a tracked option exists, though it arrives later")
-        XCTAssertEqual(Planner.best(of: [paperBus])?.wayId, "P", "the only one there is")
+    }
+
+    /// A surer connection is preferred only when it arrives within 10 min of
+    /// the earliest; a bus that should be out with nothing reporting is best
+    /// only when every other connection is tight.
+    func testBestPrefersASurerConnectionWithin10MinAndAMissingBusLast() {
+        func connection(_ way: String, leave: Int, arrive: Int, _ source: DepartureSource = .live, untracked: Bool = false) -> Planner.Connection {
+            let first = ride("\(way)1", at(leave), at(leave + 5), source: source, untracked: untracked)
+            return Planner.Connection(wayId: way, rides: [first, tram("\(way)2", at(leave + 12), ride: arrive - leave - 12)], changes: [],
+                                      leaveBy: nil, ifMissed: nil, judged: true, modes: [.bus, .luas])
+        }
+        func best(_ connections: Planner.Connection...) -> String? { Planner.best(of: connections)?.wayId }
+        let paper = connection("paper", leave: 3, arrive: 35, .timetable)
+        let ghost = connection("ghost", leave: 3, arrive: 30, .timetable, untracked: true)
+        XCTAssertEqual(best(paper, connection("live", leave: 33, arrive: 65)), "paper", "the review's case: not half an hour later")
+        XCTAssertEqual(best(paper, connection("live", leave: 13, arrive: 45)), "live", "10 min later, and surer")
+        XCTAssertEqual(best(paper, connection("live", leave: 14, arrive: 46)), "paper", "11 min later")
+        XCTAssertEqual(best(paper, connection("estimated", leave: 13, arrive: 45, .realtime)), "estimated", "surer than the timetable")
+        XCTAssertEqual(best(connection("estimated", leave: 3, arrive: 35, .realtime), connection("live", leave: 13, arrive: 45)), "live")
+        XCTAssertEqual(best(ghost, connection("live", leave: 60, arrive: 90)), "live", "a missing bus is best only alone")
+        XCTAssertEqual(best(ghost, connection("late paper", leave: 60, arrive: 90, .timetable)), "late paper")
+        XCTAssertEqual(best(ghost), "ghost")
+        XCTAssertEqual(best(ghost, paper, connection("live", leave: 13, arrive: 45)), "live", "within 10 min of the paper one, the earliest that counts")
     }
 
     // MARK: - Untracked, stale
@@ -480,6 +587,8 @@ final class ConnectionPlannerTests: XCTestCase {
         let way = Planner.Way(id: "A", legs: [leg([fourteen]), nil], walks: [120])
         XCTAssertEqual(Planner.plan(way, now: at(43)).0.empty, .waiting)
         XCTAssertEqual(Planner.plan(Planner.Way(id: "A", legs: [], walks: []), now: at(43)).0.empty, .waiting)
+        let failing = Planner.Way(id: "A", legs: [leg([fourteen]), nil], walks: [120], failingLegs: [1])
+        XCTAssertEqual(Planner.plan(failing, now: at(43)).0.empty, .failed(leg: 1))
     }
 
     func testALegNoLongerServedAsksForAnEdit() {

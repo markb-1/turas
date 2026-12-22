@@ -280,12 +280,17 @@ is known by its time, within 90 s, as forecast trip IDs are ordinals that move u
 change names the ride it just misses (leaving in the 3 min before ready) and its
 fallback (the next ride); a tight connection carries the arrival via that fallback. A
 later leave reaching the same last ride replaces an earlier one only if it is no less
-certain (`uncertainLegs`) and its verdict no worse; of two tight ones the one with more
+certain (`unsureLegs`: bus and train legs only, and never a missing bus for one that is
+not) and its verdict no worse; of two tight ones the one with more
 slack stays, and when one is surer and the other roomier both show. A bus or train leg that
 is untracked or timetable-only says so ("no bus reporting", "bus not tracked yet") and is
-never sure (`isSure`: no tick in its verdict). Best: the earliest arrival among sure
-connections, else among judged, non-tight ones, ties within 2 min to fewer timetable-only
-legs, then the later leave. A tight change says why when its minutes do not
+never sure (`isSure`: no tick in its verdict, nor the journey view's big one: an unsure best
+says "best"). Best (`best(of:)`), of the judged, non-tight connections: one with an untracked
+bus (due out, not reporting) only when there is no other; of those within 10 min of the
+earliest, the surest (fewest timetable-only legs, then fewest estimated); of those the
+earliest, ties within 2 min to fewer timetable legs, then the later leave. `WayPlan.shown` is
+the way's own best, and the journey's best for the way that has it; the card shows it and
+`Plan.rows(perWay:)` always lists it. A tight change says why when its minutes do not
 (`TightReason`) and names its fallback ("else the 11:53 tram") or that there is none. Data
 over 2 min old (a way's oldest leg, `WayPlan.staleSince`) keeps its times, muted and
 without countdown or live dot, loses its verdicts and says "Couldn't refresh · updated N
@@ -296,7 +301,8 @@ min ago".
   ways (walks dashed, waits grey, rides in the line's colour; text only at accessibility
   sizes). A way with no connection says why (`EmptyReason`: loading, a stop no longer in the
   timetable, no rides with the next departure, too late to catch the last one, cancelled,
-  or a server without journeys).
+  a server without journeys, or `failed`: a leg that never answered and failed 2 refreshes in a
+  row says "Couldn't refresh"), with the route's badge, and Retry where a refresh may help.
 - `SavedModel` asks `/rides` once per distinct leg (`Journey.Leg.key`; two ways sharing a
   leg share the request) in the same queue as stops and routes, 4 at once. A 404 with the
   server's `{"error": ...}` means the leg left the timetable and is not asked again; any
@@ -304,7 +310,7 @@ min ago".
   "Journeys need a server update", asked again on each refresh. The planner keeps each journey's tight
   set from run to run.
 - A card opens the journey view (`HomeModel.screen = .journey(id)`, "Back to saved"): 3
-  connections per way, ordered by arrival, the best ticked; a tight one says what it misses
+  connections per way, ordered by arrival, the best among them; a tight one says what it misses
   and "If missed, arrive …". A connection opens its first leg in route focus, or the leg
   whose chip is tapped (VoiceOver actions open each leg), and back from route focus returns to the journey. Edit changes
   the name, each walk (0-15 min), the ways' order, and deletes ways or the journey (the
@@ -320,7 +326,8 @@ min ago".
 - Stub runs answer `/rides` for any leg; `TURAS_UITEST_JOURNEYS=1` starts with
   `UITestStubServer.journey` saved (via Dundrum: one change made, one tight, one untracked
   bus; via Balally: tight). `JourneySmokeTests` checks the flow and `JourneyShotsTests`
-  shoots it in light, dark and the largest text size.
+  shoots it in light, dark and the largest text size. `TURAS_UITEST_FAIL_RIDES=N` fails the 14's
+  first N `/rides`.
 
 ## Bundled data
 

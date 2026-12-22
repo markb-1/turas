@@ -10,6 +10,8 @@ struct JourneyCard: View {
     let journey: Journey
     let plan: ConnectionPlanner.Plan
     let now: Date
+    /// Asks again, where a way's times are old or never came.
+    var onRetry: (() -> Void)?
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -17,8 +19,7 @@ struct JourneyCard: View {
     private var rows: [(way: Journey.Way, plan: ConnectionPlanner.WayPlan?, shown: ConnectionPlanner.Connection?)] {
         journey.ways.map { way in
             let wayPlan = plan.ways.first { $0.wayId == way.id }
-            let connections = wayPlan?.connections ?? []
-            return (way, wayPlan, ConnectionPlanner.best(of: connections) ?? connections.first)
+            return (way, wayPlan, wayPlan?.shown)
         }
     }
 
@@ -43,6 +44,11 @@ struct JourneyCard: View {
         .accessibilityLabel(accessibilityLabel(rows))
         .accessibilityHint("Shows the next connections")
         .accessibilityAddTraits(.isButton)
+        .accessibilityActions {
+            if let onRetry, rows.contains(where: { canRetry($0.plan) }) {
+                Button("Retry", action: onRetry)
+            }
+        }
     }
 
     private var header: some View {
@@ -99,7 +105,7 @@ struct JourneyCard: View {
                 }
             } else {
                 HStack(spacing: 6) {
-                    if let leg = emptyLeg(plan, way: way) {
+                    if let leg = plan?.empty?.leg.flatMap({ way.legs[safe: $0] }) {
                         RouteBadge(route: leg.route.name, mode: leg.mode)
                             .opacity(0.6)
                     }
@@ -107,22 +113,35 @@ struct JourneyCard: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                    if case .failed = plan?.empty { retryButton }
                 }
             }
             if let since = plan?.staleSince {
-                Text(JourneyFormatting.staleText(since: since, now: now))
-                    .font(.caption)
-                    .foregroundStyle(Theme.late)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(JourneyFormatting.staleText(since: since, now: now))
+                        .font(.caption)
+                        .foregroundStyle(Theme.late)
+                        .fixedSize(horizontal: false, vertical: true)
+                    retryButton
+                }
             }
         }
         .accessibilityIdentifier("journey.way.\(way.id)")
     }
 
-    private func emptyLeg(_ plan: ConnectionPlanner.WayPlan?, way: Journey.Way) -> Journey.Leg? {
-        switch plan?.empty {
-        case .notServed(let leg), .noRides(let leg, _): return way.legs[safe: leg]
-        default: return nil
+    private func canRetry(_ plan: ConnectionPlanner.WayPlan?) -> Bool {
+        if case .failed = plan?.empty { return true }
+        return plan?.staleSince != nil
+    }
+
+    /// A button of its own on the card (VoiceOver has it as an action).
+    @ViewBuilder
+    private var retryButton: some View {
+        if let onRetry {
+            Button("Retry", action: onRetry)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.brand)
+                .buttonStyle(.borderless)
         }
     }
 
@@ -135,7 +154,7 @@ struct JourneyCard: View {
             } else {
                 let label = row.way.label
                 parts.append("\(label.prefix(1).uppercased())\(label.dropFirst()): "
-                             + JourneyFormatting.emptyText(row.plan?.empty ?? .waiting, way: row.way, now: now) + ".")
+                             + JourneyFormatting.emptyLabel(row.plan?.empty ?? .waiting, way: row.way, now: now) + ".")
             }
             if let since = row.plan?.staleSince {
                 parts.append(JourneyFormatting.staleText(since: since, now: now).replacingOccurrences(of: " · ", with: ", ") + ".")

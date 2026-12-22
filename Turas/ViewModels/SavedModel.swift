@@ -65,6 +65,11 @@ final class SavedModel: ObservableObject {
     /// Where the user is, while location is authorised (HomeModel keeps it current).
     @Published var userLocation: CLLocationCoordinate2D?
 
+    /// Refreshes in a row each leg has failed, while it has never answered.
+    @Published private var legFailures: [String: Int] = [:]
+    /// Failures before a leg that never answered says so (one may pass by the next refresh).
+    nonisolated static let failuresToSay = 2
+
     private let stops: StopSource
     private let routes: FocusSource
     private let rideSource: RideSource
@@ -152,7 +157,8 @@ final class SavedModel: ObservableObject {
                 walkToStart: ConnectionPlanner.startWalk(
                     metresFromUser: way.legs.first.flatMap { distanceMetres(to: $0.from) }.map(Double.init),
                     saved: way.walkToStart.map(TimeInterval.init)
-                )
+                ),
+                failingLegs: Set(way.legs.indices.filter { legFailures[way.legs[$0].key, default: 0] >= Self.failuresToSay })
             )
         }
         let plan = ConnectionPlanner.plan(ways, now: now, wasTight: tightChanges[journey.id] ?? [])
@@ -342,6 +348,7 @@ final class SavedModel: ObservableObject {
                 case .leg(let key, .success(let answer)):
                     rides[key] = answer
                     unsupportedLegs.remove(key)
+                    legFailures[key] = nil
                     answeredAt[key] = now
                     answered += 1
                 case .leg(let key, .failure(TurasServerError.needsServerUpdate)):
@@ -355,6 +362,7 @@ final class SavedModel: ObservableObject {
                         answered += 1
                     } else {
                         failures.append(error)
+                        if rides[key] == nil, !ServerErrorText.isCancellation(error) { legFailures[key, default: 0] += 1 }
                     }
                 }
             }

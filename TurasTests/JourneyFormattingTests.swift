@@ -74,7 +74,7 @@ final class JourneyFormattingTests: XCTestCase {
         XCTAssertEqual(F.verdictText(timetable, way: way), "Bus not tracked yet · 7 min to change")
         let ghost = try connection(bus(.timetable, untracked: true), trams: [30], now: at(0))
         XCTAssertEqual(F.verdictText(ghost, way: way), "Tight · 4 min · no bus reporting · no later tram in the next 2 h")
-        let label = F.accessibilityLabel(realtime, way: way, journeyName: "Work", isBest: false, now: at(0))
+        let label = F.accessibilityLabel(realtime, way: way, journeyName: "Town", isBest: false, now: at(0))
         XCTAssertTrue(label.contains("tight, 6 minutes to change, bus not tracked yet, else the 21:53 tram."), label)
     }
 
@@ -96,7 +96,7 @@ final class JourneyFormattingTests: XCTestCase {
 
     func testOldTimesAreNeverSpokenAsLive() throws {
         let stale = try XCTUnwrap(plan(fetched: now.addingTimeInterval(-600), walkToStart: 0).ways[0].connections.first)
-        let label = F.accessibilityLabel(stale, way: S.viaDundrum, journeyName: "Work", isBest: false, now: now)
+        let label = F.accessibilityLabel(stale, way: S.viaDundrum, journeyName: "Town", isBest: false, now: now)
         XCTAssertFalse(label.contains("live"), label)
         XCTAssertFalse(label.contains("minutes late"), label)
         XCTAssertTrue(label.hasPrefix("Via Dundrum Luas: leave at 21:49. 14 bus at 21:49, reaches"), "no countdown: \(label)")
@@ -115,7 +115,18 @@ final class JourneyFormattingTests: XCTestCase {
         XCTAssertEqual(F.emptyText(.noneCatchable(leg: 0, tooLate: nil, cancelled: [at(49)]), way: way, now: now), "The 21:49 bus is cancelled")
         XCTAssertEqual(F.emptyText(.noneCatchable(leg: 0, tooLate: at(44), cancelled: [at(49)]), way: way, now: now),
                        "Too late to catch the 21:44 bus · the 21:49 is cancelled")
-        XCTAssertEqual(F.emptyText(.noneCatchable(leg: 1, tooLate: nil, cancelled: [at(62), at(69)]), way: way, now: now), "The next 2 trams are cancelled")
+        XCTAssertEqual(F.emptyText(.noneCatchable(leg: 1, tooLate: nil, cancelled: [at(62), at(69)]), way: way, now: now), "The 22:02 tram and the next one are cancelled")
+        XCTAssertEqual(F.emptyText(.noneCatchable(leg: 0, tooLate: at(44), cancelled: [at(49), at(59), at(69)]), way: way, now: now),
+                       "Too late to catch the 21:44 bus · the 21:49 and the next 2 are cancelled")
+        XCTAssertEqual(F.emptyText(.failed(leg: 0), way: way, now: now), "Couldn't refresh")
+        // The badge names the route; read alone, the words do.
+        for reason in [ConnectionPlanner.EmptyReason.noneCatchable(leg: 0, tooLate: at(49), cancelled: []), .noRides(leg: 0, next: at(160)), .failed(leg: 0)] {
+            XCTAssertEqual(reason.leg, 0)
+        }
+        XCTAssertEqual(F.emptyLabel(.noneCatchable(leg: 0, tooLate: at(49), cancelled: []), way: way, now: now), "116 bus, too late to catch the 21:49 bus")
+        XCTAssertEqual(F.emptyLabel(.noRides(leg: 0, next: at(160)), way: way, now: now), "116 bus, none in the next 2 h, next 23:40")
+        XCTAssertEqual(F.emptyLabel(.noRides(leg: 0, next: nil), way: way, now: now), "No 116 in the next 2 h")
+        XCTAssertEqual(F.emptyLabel(.waiting, way: way, now: now), "Loading…")
         XCTAssertEqual(F.emptyText(.unsupported, way: way, now: now), "Journeys need a server update")
     }
 

@@ -1619,9 +1619,9 @@ final class HomeModelTests: XCTestCase {
         model.onAppear()
         model.openJourney(JourneySamples.toStephensGreen)
         var renamed = JourneySamples.toStephensGreen
-        renamed.name = "Work"
+        renamed.name = "Town"
         favourites.update(renamed)
-        XCTAssertEqual(model.openJourney?.name, "Work", "an edit shows at once")
+        XCTAssertEqual(model.openJourney?.name, "Town", "an edit shows at once")
 
         model.deleteOpenJourney()
         XCTAssertEqual(model.screen, .timeline)
@@ -1663,7 +1663,7 @@ final class HomeModelTests: XCTestCase {
         let starting = Task { await model.start() }
         await Task.yield() // the lines are loading
         var renamed = JourneySamples.toStephensGreen
-        renamed.name = "Work"
+        renamed.name = "Town"
         await model.update(renamed)
         await starting.value
         XCTAssertEqual(model.lines.count, 4)

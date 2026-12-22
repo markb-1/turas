@@ -166,7 +166,7 @@ final class FavouritesStoreTests: XCTestCase {
         let document = """
         {"stops": [{"stop": {"id": "X", "name": "Ferry pier", "lat": 53.3, "lon": -6.2}, "mode": "ferry", "memberIds": ["X"]},
                    {"stop": {"id": "8220DB000400", "name": "College Green", "lat": 53.3441, "lon": -6.2595, "platform": "B"},
-                    "mode": "bus", "memberIds": ["8220DB000400"], "label": "Work"}]}
+                    "mode": "bus", "memberIds": ["8220DB000400"], "label": "Town"}]}
         """
         defaults.set(Data(document.utf8), forKey: FavouritesStore.savedKey)
         let store = FavouritesStore(defaults: defaults)
@@ -181,14 +181,14 @@ final class FavouritesStoreTests: XCTestCase {
         var stops = try storedStops()
         XCTAssertEqual(stops.count, 3, "the ferry stop survives the write")
         XCTAssertEqual(stops[0]["mode"] as? String, "ferry", "in its place")
-        XCTAssertEqual(stops[1]["label"] as? String, "Work", "an unknown field survives")
+        XCTAssertEqual(stops[1]["label"] as? String, "Town", "an unknown field survives")
         XCTAssertEqual((stops[1]["stop"] as? [String: Any])?["platform"] as? String, "B", "and one inside the stop")
         XCTAssertEqual((stops[2]["stop"] as? [String: Any])?["id"] as? String, "LUAS-ABB")
 
         store.moveStops(from: IndexSet(integer: 1), to: 0)
         stops = try storedStops()
         XCTAssertEqual(stops.map { ($0["stop"] as? [String: Any])?["id"] as? String }, ["X", "LUAS-ABB", "8220DB000400"])
-        XCTAssertEqual(stops[2]["label"] as? String, "Work", "a moved entry keeps its fields")
+        XCTAssertEqual(stops[2]["label"] as? String, "Town", "a moved entry keeps its fields")
 
         store.remove(collegeGreen)
         stops = try storedStops()
@@ -241,7 +241,7 @@ final class FavouritesStoreTests: XCTestCase {
         store.add(JourneySamples.viaBalally, to: "J")
         var edited = try! XCTUnwrap(store.journey(id: "J"))
         XCTAssertEqual(edited.ways.map(\.id), ["A", "B"])
-        edited.name = "Work"
+        edited.name = "Town"
         edited.ways[0].walks = [300]
         edited.ways.swapAt(0, 1)
         store.update(edited)
@@ -295,7 +295,7 @@ final class FavouritesStoreTests: XCTestCase {
         let later = FavouritesStore(defaults: defaults)
         XCTAssertEqual(later.saved.journeys.map(\.id), ["J"])
         var edited = try XCTUnwrap(later.journey(id: "J"))
-        edited.name = "Work"
+        edited.name = "Town"
         edited.ways[0].walks = [180]
         later.update(edited)
 
@@ -303,7 +303,7 @@ final class FavouritesStoreTests: XCTestCase {
         object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         journeys = try XCTUnwrap(object["journeys"] as? [[String: Any]])
         XCTAssertEqual(journeys.map { $0["id"] as? String }, ["F", "J"])
-        XCTAssertEqual(journeys[1]["name"] as? String, "Work")
+        XCTAssertEqual(journeys[1]["name"] as? String, "Town")
         XCTAssertEqual(journeys[1]["arriveBy"] as? String, "09:00")
         let way = try XCTUnwrap((journeys[1]["ways"] as? [[String: Any]])?.first)
         XCTAssertEqual(way["colour"] as? String, "blue", "a way keeps its unknown field")

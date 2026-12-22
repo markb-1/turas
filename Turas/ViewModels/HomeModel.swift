@@ -793,7 +793,7 @@ final class HomeModel: ObservableObject {
     /// Leg 1's trips of the connections the journey view shows (its map's vehicles).
     func plannedFirstTrips(_ journey: Journey) -> Set<String> {
         let plan = saved.plan(journey, now: saved.now())
-        return Set(plan.ways.flatMap { $0.connections.prefix(JourneyView.connectionsPerWay) }.compactMap { $0.rides.first?.tripId })
+        return Set(plan.rows(perWay: JourneyView.connectionsPerWay).compactMap { $0.rides.first?.tripId })
     }
 
     /// A leg in the journey view: route focus for it, back returning to the journey.

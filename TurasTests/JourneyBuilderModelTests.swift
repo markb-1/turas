@@ -107,7 +107,7 @@ final class JourneyBuilderModelTests: XCTestCase {
 
     func testAJourneyEndingNearbyTakesTheNewWay() async throws {
         let store = FavouritesStore(defaults: defaults)
-        store.save(Journey(id: "J", name: "Work", ways: [S.viaBalally]))
+        store.save(Journey(id: "J", name: "Town", ways: [S.viaBalally]))
         let builder = await makeBuilder(store)
         await builder.getOff(at: builder.stopChoices[1])
         await builder.take(try XCTUnwrap(builder.routeChoices.first { $0.departure.route == "Green" }))
@@ -126,7 +126,7 @@ final class JourneyBuilderModelTests: XCTestCase {
         other.addsToExisting = false
         other.name = "  "
         other.save()
-        XCTAssertEqual(store.saved.journeys.map(\.name), ["Work", "To St. Stephen's Green"], "a blank name takes the default")
+        XCTAssertEqual(store.saved.journeys.map(\.name), ["Town", "To St. Stephen's Green"], "a blank name takes the default")
     }
 
     func testBackUndoesOneChoiceAtATimeAndAThirdLegIsTheLast() async throws {

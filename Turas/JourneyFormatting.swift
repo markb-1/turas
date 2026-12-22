@@ -135,16 +135,17 @@ enum JourneyFormatting {
     /// bus", "The 07:47 bus is cancelled".
     static func emptyText(_ reason: ConnectionPlanner.EmptyReason, way: Journey.Way, now: Date) -> String {
         switch reason {
+        case .failed:
+            return "Couldn't refresh"
         case .unsupported:
             return "Journeys need a server update"
         case .noneCatchable(let leg, let tooLate, let cancelled):
             let noun = vehicleNoun(way.legs[safe: leg]?.mode ?? .bus)
             var parts: [String] = []
             if let tooLate { parts.append("Too late to catch the \(clock(tooLate)) \(noun)") }
-            if cancelled.count > 1 {
-                parts.append("\(parts.isEmpty ? "The" : "the") next \(cancelled.count) \(noun)s are cancelled")
-            } else if let only = cancelled.first {
-                parts.append(parts.isEmpty ? "The \(clock(only)) \(noun) is cancelled" : "the \(clock(only)) is cancelled")
+            if let first = cancelled.first {
+                let one = parts.isEmpty ? "The \(clock(first)) \(noun)" : "the \(clock(first))"
+                parts.append(cancelled.count == 1 ? "\(one) is cancelled" : "\(one) and the next \(cancelled.count - 1 == 1 ? "one" : String(cancelled.count - 1)) are cancelled")
             }
             return parts.joined(separator: " · ")
         case .waiting:
@@ -172,6 +173,14 @@ enum JourneyFormatting {
     }
 
     // MARK: - VoiceOver
+
+    /// `emptyText` read alone, without the badge that names the route.
+    static func emptyLabel(_ reason: ConnectionPlanner.EmptyReason, way: Journey.Way, now: Date) -> String {
+        let text = emptyText(reason, way: way, now: now)
+        guard let leg = reason.leg.flatMap({ way.legs[safe: $0] }), !text.contains(RouteName.display(leg.route.name)) else { return text }
+        let spoken = text.prefix(1).lowercased() + text.dropFirst().replacingOccurrences(of: " · ", with: ", ")
+        return "\(spokenRoute(leg.route.name, mode: leg.mode)), \(spoken)"
+    }
 
     /// One connection as one sentence: "Best way to St. Stephen's Green, via
     /// Dundrum Luas: leave in 6 minutes. 14 bus at 21:49, live, 8 minutes

@@ -124,7 +124,7 @@ struct SavedListView: View {
                 guard !editMode.isEditing else { return }
                 onSelectJourney(journey)
             } label: {
-                JourneyCard(journey: journey, plan: saved.plan(journey, now: now), now: now)
+                JourneyCard(journey: journey, plan: saved.plan(journey, now: now), now: now, onRetry: saved.retry)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("saved.journey.\(journey.id)")
