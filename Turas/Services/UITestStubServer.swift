@@ -36,6 +36,8 @@ enum UITestStubServer {
             return stations(mode: value("mode") ?? "")
         case "/api/v1/departures":
             return departures(stopIds: (value("stop_id") ?? "").split(separator: ",").map(String.init))
+        case "/api/v1/rides":
+            return (200, rides(route: value("route") ?? "", from: value("from") ?? "", to: value("to") ?? ""))
         default:
             return (404, #"{"error": "not stubbed"}"#)
         }
@@ -222,6 +224,9 @@ enum UITestStubServer {
             return routeStops([("8220DB007581", "College Green", 53.3448, -6.2628), ("8220DB001358", "S Great George's St", 53.3428, -6.2645),
                                ("8220DB001360", "Redmond's Hill", 53.3355, -6.2655), ("8220DB001071", "Rathmines", 53.3226, -6.2654),
                                ("8250DB002842", "Dundrum Castle", 53.2874, -6.2463), ("8250DB006041", "Dundrum Luas", 53.2923, -6.2448)])
+        case ("15", "0"):
+            return routeStops([("8220DB000400", "College Green", 53.3441, -6.2595), ("8220DB000273", "Lr Abbey St", 53.3489, -6.2546),
+                               ("8220DB000519", "Clontarf Rd", 53.3637, -6.2235), ("8220DB001740", "Clongriffin", 53.4030, -6.1520)])
         case ("44", "0"):
             return routeStops([("8220DB000340", "Townsend Street", 53.3459, -6.2551), ("8220DB000495", "Clare Street", 53.3412, -6.2500),
                                ("8250DB002820", "Dundrum Business Pk", 53.3033, -6.2452), ("8250DB004105", "Enniskerry Village", 53.1930, -6.1700)])
@@ -256,7 +261,9 @@ enum UITestStubServer {
         guard mode == "bus" else { return "[]" }
         return """
         [{"id": "V1", "trip_id": "stub-2", "route": "39A", "agency_id": "1", "headsign": "Ongar", "direction": 0,
-          "lat": 53.3438, "lon": -6.2630, "bearing": 260, "timestamp": "\(at(0))", "mode": "bus"}]
+          "lat": 53.3438, "lon": -6.2630, "bearing": 260, "timestamp": "\(at(0))", "mode": "bus"},
+         {"id": "V14", "trip_id": "stub-14a", "route": "14", "agency_id": "1", "headsign": "Dundrum Luas", "direction": 0,
+          "lat": 53.2745, "lon": -6.2580, "bearing": 40, "timestamp": "\(at(0))", "mode": "bus"}]
         """
     }
 
@@ -275,6 +282,80 @@ enum UITestStubServer {
         return "[" + leaving.map { trip in
             #"{"trip_id": "stub-\#(route)-\#(trip.minutes)", "route": "\#(route)", "headsign": "\#(trip.headsign)", "delay": 0, "predicted_arrival": "\#(at(trip.minutes))", "is_live": \#(trip.source == "live"), "is_cancelled": false, "source": "\#(trip.source)"}"#
         }.joined(separator: ",\n") + "]"
+    }
+
+    // MARK: - Journeys
+
+    /// The saved journey a stub run starts with when `TURAS_UITEST_JOURNEYS=1`:
+    /// the 14 to Dundrum Luas then the Green, or the 116 to Balally Drive
+    /// then the Green, to St. Stephen's Green.
+    static let journey: Journey = {
+        let ballinteer = SavedPlace(id: "8250DB002859", name: "Ballinteer Pk", lat: 53.2771, lon: -6.2541)
+        let stephensGreen = SavedPlace(id: "8220GA00282", name: "St. Stephen's Green", lat: 53.3391, lon: -6.2612)
+        let green = RouteRef(name: "Green", agencyId: "10000")
+        let viaDundrum = Journey.Way(id: "A", legs: [
+            Journey.Leg(route: RouteRef(name: "14", agencyId: "1"), mode: .bus, direction: 0, destinations: ["Dundrum Luas"],
+                        from: ballinteer, to: SavedPlace(id: "8250DB002825", name: "Dundrum Luas", lat: 53.2927, lon: -6.2441)),
+            Journey.Leg(route: green, mode: .luas, direction: 1, destinations: [],
+                        from: SavedPlace(id: "8250GA00286", name: "Dundrum", lat: 53.2924, lon: -6.2451), to: stephensGreen),
+        ], walks: [120], walkToStart: 180)
+        let viaBalally = Journey.Way(id: "B", legs: [
+            Journey.Leg(route: RouteRef(name: "116", agencyId: "1"), mode: .bus, direction: 1, destinations: ["Parnell Sq"],
+                        from: ballinteer, to: SavedPlace(id: "8250DB004950", name: "Balally Drive", lat: 53.2853, lon: -6.2403)),
+            Journey.Leg(route: green, mode: .luas, direction: 1, destinations: [],
+                        from: SavedPlace(id: "8250GA00288", name: "Balally", lat: 53.2861, lon: -6.2367), to: stephensGreen),
+        ], walks: [240], walkToStart: 180)
+        return Journey(id: "stub-journey", name: "To St. Stephen's Green", ways: [viaDundrum, viaBalally])
+    }()
+
+    /// One `/rides` ride: minutes from now, live/realtime/timetable, a
+    /// tram's run time (`basis: run_time`), untracked.
+    private static func ride(_ trip: String, depart: Int, arrive: Int, source: String = "live", delay: Int = 0,
+                             tram: Bool = false, untracked: Bool = false, headsign: String? = nil) -> String {
+        let arriveSource = tram && source == "live" ? "timetable" : source
+        let basis = tram && source == "live" ? "run_time" : "trip"
+        let head = headsign.map { #""headsign": "\#($0)", "# } ?? ""
+        return """
+        {"trip_id": "stub-\(trip)", \(head)"cancelled": false, "untracked": \(untracked),
+         "depart": {"at": "\(at(depart))", "delay": \(delay), "source": "\(source)"},
+         "arrive": {"at": "\(at(arrive))", "source": "\(arriveSource)", "basis": "\(basis)"}}
+        """
+    }
+
+    /// Way A: the 14 at +6 (live, 8 min late) makes the +19 tram with time to
+    /// spare and misses the +10; the 14 at +21 (realtime) has 4 min for the
+    /// +33, tight (else +51); the 14 at +36 has no bus reporting. Way B: the
+    /// 116 at +16 has 6 min for the +34 tram at Balally, tight (realtime
+    /// wants 7), missing the +27. Any other leg: three rides 8 min long.
+    private static func rides(route: String, from: String, to: String) -> String {
+        let list: [String]
+        let mode: String
+        switch (route, from) {
+        case ("14", "8250DB002859"):
+            mode = "bus"
+            list = [ride("14a", depart: 6, arrive: 11, delay: 489, headsign: "Dundrum Luas"),
+                    ride("14b", depart: 21, arrive: 27, source: "realtime", headsign: "Dundrum Luas"),
+                    ride("14c", depart: 36, arrive: 42, source: "timetable", untracked: true, headsign: "Dundrum Luas")]
+        case ("Green", "8250GA00286"):
+            mode = "luas"
+            list = [10, 19, 26, 33].map { ride("G\($0)", depart: $0, arrive: $0 + 15, tram: true, headsign: "Broombridge") }
+                + [51, 58].map { ride("G\($0)", depart: $0, arrive: $0 + 15, source: "timetable", tram: true, headsign: "Parnell") }
+        case ("116", "8250DB002859"):
+            mode = "bus"
+            list = [ride("116", depart: 16, arrive: 24, source: "realtime", headsign: "Parnell Sq")]
+        case ("Green", "8250GA00288"):
+            mode = "luas"
+            list = [13, 20, 27, 34].map { ride("B\($0)", depart: $0, arrive: $0 + 17, tram: true, headsign: "Broombridge") }
+                + [48, 55].map { ride("B\($0)", depart: $0, arrive: $0 + 17, source: "timetable", tram: true, headsign: "Parnell") }
+        default:
+            mode = "bus"
+            list = [ride("\(route)-a", depart: 4, arrive: 12), ride("\(route)-b", depart: 14, arrive: 22, source: "realtime"),
+                    ride("\(route)-c", depart: 24, arrive: 32, source: "timetable")]
+        }
+        return """
+        {"from": {"id": "\(from)", "name": "\(from)"}, "to": {"id": "\(to)", "name": "\(to)"}, "mode": "\(mode)", "served": true,
+         "rides": [\(list.joined(separator: ",\n"))], "next_departure": null}
+        """
     }
 
     private static func ongarArrivals(route: String) -> String {

@@ -43,7 +43,23 @@ struct JourneyView: View {
         .accessibilityIdentifier("journey.panel")
     }
 
+    /// At accessibility sizes the name goes under the buttons, as in route focus.
     private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            buttonRow
+            if typeSize.isAccessibilitySize { title }
+        }
+    }
+
+    private var title: some View {
+        Text(journey.name)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Theme.ink)
+            .accessibilityAddTraits(.isHeader)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var buttonRow: some View {
         HStack(alignment: .center, spacing: 10) {
             Button(action: onBack) {
                 Image(systemName: "chevron.left")
@@ -55,11 +71,7 @@ struct JourneyView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Back to saved")
             .accessibilityIdentifier("journey.back")
-            Text(journey.name)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Theme.ink)
-                .accessibilityAddTraits(.isHeader)
-                .fixedSize(horizontal: false, vertical: true)
+            if !typeSize.isAccessibilitySize { title }
             Spacer(minLength: 0)
             if !typeSize.isAccessibilitySize {
                 TimelineView(.periodic(from: .now, by: 10)) { _ in
@@ -144,21 +156,42 @@ private struct ConnectionRow: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// The card opens leg 1; each leg's chip opens its own leg.
     var body: some View {
+        Button {
+            if let first = way.legs.first { onSelectLeg(first) }
+        } label: {
+            card
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(JourneyFormatting.accessibilityLabel(connection, way: way, journeyName: journeyName, isBest: isBest, now: now)
+                            + (connection.isTight ? connection.ifMissed.map { " If missed, arrive \(JourneyFormatting.clock($0))." } ?? "" : ""))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Opens the first leg")
+        .accessibilityActions {
+            ForEach(Array(way.legs.enumerated()), id: \.offset) { _, leg in
+                Button("Open \(JourneyFormatting.spokenRoute(leg.route.name, mode: leg.mode))") { onSelectLeg(leg) }
+            }
+        }
+        .accessibilityIdentifier("journey.connection.\(connection.id)")
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "checkmark")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Theme.brand)
-                    .opacity(isBest ? 1 : 0)
-                Text(JourneyFormatting.clock(connection.arrive, approximate: connection.arrivalIsApproximate))
-                    .font(.title3.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.ink)
-                Text(way.label)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.muted)
-                Spacer(minLength: 0)
+            if typeSize.isAccessibilitySize {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if isBest { tick }
+                    arrival
+                }
+                wayLabel
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    tick.opacity(isBest ? 1 : 0)
+                    arrival
+                    wayLabel
+                    Spacer(minLength: 0)
+                }
             }
             legButtons
             if let verdict = JourneyFormatting.verdictText(connection, firstMode: way.legs.first?.mode ?? .bus) {
@@ -173,41 +206,72 @@ private struct ConnectionRow: View {
         .padding(Theme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(JourneyFormatting.accessibilityLabel(connection, way: way, journeyName: journeyName, isBest: isBest, now: now)
-                            + (connection.isTight ? connection.ifMissed.map { " If missed, arrive \(JourneyFormatting.clock($0))." } ?? "" : ""))
-        .accessibilityActions {
-            ForEach(Array(way.legs.enumerated()), id: \.offset) { _, leg in
-                Button("Open \(JourneyFormatting.spokenRoute(leg.route.name, mode: leg.mode))") { onSelectLeg(leg) }
+        .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+
+    private var tick: some View {
+        Image(systemName: "checkmark")
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(Theme.brand)
+    }
+
+    /// Never wraps: a time broken at its colon reads as two numbers.
+    private var arrival: some View {
+        Text(JourneyFormatting.clock(connection.arrive, approximate: connection.arrivalIsApproximate))
+            .font(.title3.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(Theme.ink)
+            .fixedSize()
+    }
+
+    private var wayLabel: some View {
+        Text(way.label)
+            .font(.subheadline)
+            .foregroundStyle(Theme.muted)
+    }
+
+    /// One line when it fits whole, else (three legs, large text) a line per
+    /// leg: neither a badge nor a time is ever cut short.
+    @ViewBuilder
+    private var legButtons: some View {
+        if typeSize.isAccessibilitySize {
+            legRow(stacked: true)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                legRow(stacked: false)
+                legRow(stacked: true)
             }
         }
-        .accessibilityIdentifier("journey.connection.\(connection.id)")
     }
 
     /// Each leg's departure as a button; the leave time at the end.
-    private var legButtons: some View {
-        let layout = typeSize.isAccessibilitySize
+    private func legRow(stacked: Bool) -> some View {
+        let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 6))
         return layout {
             ForEach(Array(connection.rides.enumerated()), id: \.offset) { index, ride in
                 if let leg = way.legs[safe: index] {
-                    if index > 0, !typeSize.isAccessibilitySize {
+                    if index > 0, !stacked {
                         Image(systemName: "arrow.right")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(Theme.muted)
                     }
                     Button { onSelectLeg(leg) } label: {
-                        HStack(spacing: 4) {
-                            RouteBadge(route: leg.route.name, mode: leg.mode)
-                            Text(JourneyFormatting.clock(ride.depart.at))
-                                .font(.subheadline.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(ride.untracked ? Theme.muted : Theme.timeColor(for: ride.depart.source, cancelled: false))
-                            if ride.depart.source == .live, !ride.untracked {
-                                Circle().fill(Theme.brand).frame(width: 5, height: 5)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                RouteBadge(route: leg.route.name, mode: leg.mode)
+                                    .fixedSize()
+                                Text(JourneyFormatting.clock(ride.depart.at))
+                                    .font(.subheadline.weight(.semibold))
+                                    .monospacedDigit()
+                                    .fixedSize()
+                                    .foregroundStyle(ride.untracked ? Theme.muted : Theme.timeColor(for: ride.depart.source, cancelled: false))
+                                if ride.depart.source == .live, !ride.untracked {
+                                    Circle().fill(Theme.brand).frame(width: 5, height: 5)
+                                }
                             }
-                            if typeSize.isAccessibilitySize {
+                            if stacked {
                                 Text("→ \(leg.to.name)")
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.ink)
@@ -218,7 +282,7 @@ private struct ConnectionRow: View {
                     .accessibilityIdentifier("journey.leg.\(index)")
                 }
             }
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+            if !stacked { Spacer(minLength: 4) }
             if let leaveBy = connection.leaveBy {
                 Text("leave \(JourneyFormatting.clock(leaveBy))")
                     .font(.caption.weight(.semibold))
@@ -265,6 +329,7 @@ struct JourneyEditView: View {
                         }
                         if index > 0 {
                             Button("Move up") { edited.ways.swapAt(index, index - 1) }
+                                .foregroundStyle(Theme.brand)
                         }
                         Button("Delete this way", role: .destructive) { edited.ways.remove(at: index) }
                     }

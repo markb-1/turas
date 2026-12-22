@@ -51,6 +51,24 @@ final class ComponentRenderTests: XCTestCase {
         render(StopPin(name: "", showsLabel: false, count: 3))
         render(RouteStopDot(tint: Theme.luasRed))
     }
+    /// A card's legs share a line while they fit whole, and take a line each
+    /// (never a cut badge or time) when three legs or large text do not.
+    func testJourneyLegsStackWhenTheLineDoesNotFit() {
+        func height(legs: Int, _ size: DynamicTypeSize) -> CGFloat {
+            let all = [JourneySamples.fourteen, JourneySamples.greenFromDundrum, JourneySamples.oneSixteen]
+            let way = Journey.Way(id: "W", legs: Array(all.prefix(legs)), walks: Array(repeating: 120, count: legs - 1), walkToStart: 180)
+            let rides = (0..<legs).map { JourneySamples.ride("t\($0)", departIn: Double(6 + 15 * $0), arriveIn: Double(12 + 15 * $0), now: now) }
+            let connection = ConnectionPlanner.Connection(wayId: "W", rides: rides, changes: [], leaveBy: now, ifMissed: nil, judged: true)
+            let view = ConnectionLegs(connection: connection, way: way, now: now, showsLeave: false).dynamicTypeSize(size)
+            let controller = UIHostingController(rootView: view)
+            let fitted = controller.sizeThatFits(in: CGSize(width: 337, height: CGFloat.greatestFiniteMagnitude))
+            XCTAssertLessThanOrEqual(fitted.width, 337.5, "\(legs) legs at \(size) stay inside the card")
+            return fitted.height
+        }
+        XCTAssertLessThan(height(legs: 2, .large), 40, "one line")
+        XCTAssertGreaterThan(height(legs: 3, .xxxLarge), 120, "a line per leg")
+    }
+
     func testTimelineEmptyMessageNamesTheRadius() {
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .bus), "Nothing leaving within 300 m in the next 90 min. Try another mode or move the map.")
         XCTAssertEqual(DepartureTimeline.emptyMessage(for: .luas), "Nothing leaving within 800 m in the next 90 min. Try another mode or move the map.")

@@ -63,6 +63,7 @@ Turas/
   Config.swift              Info.plist -> ServerConfig (nil -> ServerNotConfiguredView)
   Theme.swift               colour tokens (Assets.xcassets, light/dark), line colours, metrics
   Formatting.swift          departure/arrival text, VoiceOver labels, error text (unit tested)
+  JourneyFormatting.swift   journey clocks, leave text, verdicts, VoiceOver labels, bar segments
   Models/                   Vehicle, StopArrival, RouteStop, RouteShape, RouteRef, TransitRoute,
                             TransportMode, Nearby (NearbyResponse...), Search (SearchResponse...),
                             Stop (Station, StopInfo, StopDepartures, StopTarget),
@@ -70,7 +71,7 @@ Turas/
                             TransitRoute and RouteSearchResult), MapLayout (pin merging,
                             names and route stop thinning by the camera's scale), Saved
                             (SavedStop, SavedRouteStop, SavedPlace, SavedList, HomeTab),
-                            Ride (RidesResponse, one journey leg), ConnectionPlanner
+                            Journey (Journey, Way, Leg), Ride (RidesResponse, one journey leg), ConnectionPlanner
                             (pairs a journey's legs and judges each change; pure)
   Services/
     TurasServerService      actor; the only HTTP client (x-api-key header)
@@ -82,13 +83,14 @@ Turas/
     LocationService         @MainActor CLLocationManager wrapper; LocationProviding
     AppClock                now + sleep, injected into the models; ServerClockOffset
                             (server Date header minus device clock) corrects `now`
-    FavouritesStore         @MainActor recents, saved stops and routes (`turas.saved.v1`), last tab
+    FavouritesStore         @MainActor recents, saved stops, routes and journeys (`turas.saved.v1`), last tab
     StationStore            @MainActor Luas and train station lists from /stations, one fetch per mode per session
-  ViewModels/               HomeModel, NearbyModel, SearchModel, StopModel, RouteFocusModel, SavedModel
+  ViewModels/               HomeModel, NearbyModel, SearchModel, StopModel, RouteFocusModel, SavedModel,
+                            JourneyModel (the journey view's map), JourneyBuilderModel (Then…)
                             (all @MainActor)
   Views/Home/               HomeView, DepartureTimeline, SavedListView, SearchResultsView, StopView,
-                            RouteFocusView
-  Views/Components/         RouteBadge, TimeStack, DepartureCard, StopPin (and RouteStopDot),
+                            RouteFocusView, JourneyView (and JourneyEditView), JourneyBuilderView
+  Views/Components/         RouteBadge, TimeStack, DepartureCard, JourneyCard (and WayBar), StopPin (and RouteStopDot),
                             VehicleMarker, CentreMarker, ModeTabs, SearchField, PrimingCard,
                             StatusBanner, SaveStar (and SaveNoteView)
 TurasTests/                 XCTest unit tests; Fixtures/ holds the contract JSON;
@@ -110,6 +112,7 @@ Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
 | `.search` | unchanged | Routes to <query> / Routes / Stops / Places (8 each) | none (250 ms debounce) |
 | `.stop` | the same pins, centred on the stop with its pin highlighted (added if it is not among them); no marker or circle | stop name, "Stop 7602 · 240 m" (the "Stop <code>" part for bus only; Luas and train show just the distance; several bus stops say "4 stops" instead), one row per route, direction and destination with its next 3 times (`StopModel`) | `/departures` 30 s |
 | `.focus` | one direction's bundled shape (line colour, brand for buses, on a casing), its stops on that line, its vehicles, the stop | route, destination, stop, next times, ⇄ | vehicles + arrivals 30 s |
+| `.journey(id)` | each leg's part of its line (from its stop to where you get off), those stops, and leg 1's vehicles on the listed trips | name, Edit, 3 connections per way by arrival | the Saved tab's polling (`/rides` per leg), vehicles 30 s |
 
 - Map markers are anchored at their centre, so a stop's dot is on the stop. `MapLayout`
   works in screen points at the camera's scale (`metresPerPoint`, in 20% steps): pins
@@ -210,8 +213,7 @@ Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
   stop in route focus.
 - Search: when the server gives no answer (`SearchModel.serverFailed`) the list says so with
   Retry; "No matches" means it answered. Queries are cut to 64 characters, the server's limit.
-- Saved (spec: `docs/superpowers/specs/2026-12-19-saved-journeys-design.md`, step 2 built;
-  journeys are step 3): ☆ in the stop view header saves the stop (`SavedStop`: ID, members,
+- Saved (spec: `docs/superpowers/specs/2026-12-19-saved-journeys-design.md`): ☆ in the stop view header saves the stop (`SavedStop`: ID, members,
   mode), ☆ in route focus saves the route, direction, stop and the destinations its times are
   narrowed to (`RouteFocusModel.savedRoute`; none after ⇄ or from a route search result,
   which then opens with every trip, `RouteFocusTarget.listsAll`). The route star is filled
@@ -229,11 +231,11 @@ Saved, Bus, Luas, Train) picks the timeline of `mode` or the Saved list.
   fetches only new items. Each item keeps its own answer time: one not refreshed for 2 minutes
   shows "Couldn't refresh" instead of its times, and the tab's banner says it failed only when
   every item did.
-- `turas.saved.v1` is one JSON document, `{"stops": [...], "routes": [...]}`; a missing key
-  is empty and an entry that does not decode is skipped. A write keeps what this build does
-  not know: other keys, unreadable entries in their places, and unknown fields of the entries
-  it shows (`FavouritesStore.merge`). Journeys can be added as a third key without a
-  migration, and going back to an older build loses nothing.
+- `turas.saved.v1` is one JSON document, `{"stops": [...], "routes": [...], "journeys": [...]}`;
+  a missing key is empty and an entry that does not decode is skipped. A write keeps what this
+  build does not know: other keys, unreadable entries in their places, and unknown fields of
+  the entries it shows, down into a journey's ways and legs, matched by `id`
+  (`FavouritesStore.merge`). Going back to an older build loses nothing.
 - At accessibility type sizes the mode tabs stack icon over label, and times (and the
   stop view's and route focus's titles) move under the text.
 - `testTimeStylesInLightAndDark` attaches the timeline, stop view and route focus in light
@@ -280,6 +282,34 @@ later leave reaching the same last ride replaces an earlier one unless it is tig
 the earlier is not. Best: the earliest arrival among judged, non-tight connections, ties
 within 2 min to fewer timetable-only legs, then the later leave. Data over 2 min old
 keeps its times and loses its verdicts.
+
+- Journeys sit first in the Saved tab (`JourneyCard`): per way its best connection (leave
+  time, legs with times, arrival, verdict) and a bar on a time axis shared by the card's
+  ways (walks dashed, waits grey, rides in the line's colour; text only at accessibility
+  sizes). A way with no connection says why (`EmptyReason`: waiting for times, "not served
+  today", or no rides on a leg with its next departure).
+- `SavedModel` asks `/rides` once per distinct leg (`Journey.Leg.key`; two ways sharing a
+  leg share the request) in the same queue as stops and routes, 4 at once. A 404 means the
+  leg left the timetable and is not asked again. The planner keeps each journey's tight
+  set from run to run.
+- A card opens the journey view (`HomeModel.screen = .journey(id)`, "Back to saved"): 3
+  connections per way, ordered by arrival, the best ticked; a tight one says what it misses
+  and "If missed, arrive …". A connection opens its first leg in route focus, or the leg
+  whose chip is tapped (VoiceOver actions open each leg), and back from route focus returns to the journey. Edit changes
+  the name, each walk (0-15 min), the ways' order, and deletes ways or the journey (the
+  last way deleted deletes it). The Saved tab keeps polling under the journey view.
+- Then… (route focus, when the open stop has stops after it) builds a way
+  (`JourneyBuilderModel`, a sheet over the map): where do you get off (the stops after the
+  open one), then take (every mode's `/nearby` within 400 m of that stop, and a Luas or
+  train station of another mode within 400 m; not the route just ridden; saved routes
+  first), get off again, then save, or Then… once more for a third leg. A way that ends
+  within 400 m of a saved journey's can join it as another way. Walks default to
+  distance × 1.3 at 1.2 m/s plus a minute. A bus leg keeps the row's destination; Luas and
+  train legs keep none.
+- Stub runs answer `/rides` for any leg; `TURAS_UITEST_JOURNEYS=1` starts with
+  `UITestStubServer.journey` saved (via Dundrum: one change made, one tight, one untracked
+  bus; via Balally: tight). `JourneySmokeTests` checks the flow and `JourneyShotsTests`
+  shoots it in light, dark and the largest text size.
 
 ## Bundled data
 

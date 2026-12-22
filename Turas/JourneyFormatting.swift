@@ -124,7 +124,9 @@ enum JourneyFormatting {
     /// at 22:02, 5 minutes to change. Arrive about 22:17."
     static func accessibilityLabel(_ connection: ConnectionPlanner.Connection, way: Journey.Way, journeyName: String,
                                    isBest: Bool, now: Date) -> String {
-        var text = isBest ? "Best way to \(journeyName), \(way.label)" : "\(way.label.prefix(1).uppercased())\(way.label.dropFirst())"
+        // "To St. Stephen's Green" is the usual name: "Best way to St. Stephen's Green".
+        let destination = journeyName.hasPrefix("To ") ? String(journeyName.dropFirst(3)) : journeyName
+        var text = isBest ? "Best way to \(destination), \(way.label)" : "\(way.label.prefix(1).uppercased())\(way.label.dropFirst())"
         if let leaveBy = connection.leaveBy {
             let minutes = DepartureFormatting.wholeMinutes(until: leaveBy, now: now)
             text += minutes < 1 ? ": leave now." : minutes >= 60 ? ": leave at \(clock(leaveBy))." : ": leave in \(minutes == 1 ? "1 minute" : "\(minutes) minutes")."

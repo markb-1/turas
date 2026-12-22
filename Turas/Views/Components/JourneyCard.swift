@@ -65,12 +65,21 @@ struct JourneyCard: View {
     @ViewBuilder
     private func wayRow(_ way: Journey.Way, plan: ConnectionPlanner.WayPlan?, shown: ConnectionPlanner.Connection?,
                         axisEnd: Date) -> some View {
+        let titles = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            titles {
                 Text(way.label)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(shown == nil ? Theme.muted : Theme.ink)
-                Spacer(minLength: 4)
+                if let shown, !typeSize.isAccessibilitySize {
+                    Text(ConnectionLegs.leaveText(shown, way: way, now: now, asClock: false) ?? "")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
                 if let shown {
                     Text("arrive \(JourneyFormatting.clock(shown.arrive, approximate: shown.arrivalIsApproximate))")
                         .font(.subheadline.weight(.semibold))
@@ -79,7 +88,8 @@ struct JourneyCard: View {
                 }
             }
             if let shown {
-                ConnectionLegs(connection: shown, way: way, now: now, stacked: typeSize.isAccessibilitySize)
+                ConnectionLegs(connection: shown, way: way, now: now, stacked: typeSize.isAccessibilitySize,
+                               showsLeave: typeSize.isAccessibilitySize)
                 if let verdict = JourneyFormatting.verdictText(shown, firstMode: way.legs.first?.mode ?? .bus) {
                     VerdictText(text: verdict, isTight: shown.isTight, judged: shown.judged)
                 }
@@ -128,7 +138,8 @@ struct JourneyCard: View {
 }
 
 /// Each leg's route and departure, "[14] 21:49 → [Green] 22:02", with the
-/// leave time; stacked, one leg a line with where it gets off.
+/// leave time; stacked (or when that line does not fit whole: three legs,
+/// large text), one leg a line with where it gets off.
 struct ConnectionLegs: View {
     let connection: ConnectionPlanner.Connection
     let way: Journey.Way
@@ -136,48 +147,72 @@ struct ConnectionLegs: View {
     var stacked = false
     /// The journey view's "leave 07:27" instead of a countdown.
     var leaveAsClock = false
+    /// The card puts the leave time beside the way's name instead.
+    var showsLeave = true
 
     var body: some View {
         if stacked {
-            VStack(alignment: .leading, spacing: 4) {
-                if let leave = leaveText { caption(leave) }
-                ForEach(Array(connection.rides.enumerated()), id: \.offset) { index, ride in
-                    if let leg = way.legs[safe: index] {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            RouteBadge(route: leg.route.name, mode: leg.mode)
-                            time(ride)
-                            Text("→ \(leg.to.name) \(JourneyFormatting.clock(ride.arrive.at, approximate: ride.arrive.isApproximate))")
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
+            lines
         } else {
-            HStack(spacing: 6) {
-                ForEach(Array(connection.rides.enumerated()), id: \.offset) { index, ride in
-                    if index > 0 {
-                        Image(systemName: "arrow.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Theme.muted)
-                    }
-                    if let leg = way.legs[safe: index] {
-                        RouteBadge(route: leg.route.name, mode: leg.mode)
-                        time(ride)
-                    }
-                }
-                Spacer(minLength: 4)
-                if let leave = leaveText { caption(leave) }
+            ViewThatFits(in: .horizontal) {
+                line
+                lines
             }
         }
     }
 
+    private var lines: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let leave = leaveText { caption(leave) }
+            ForEach(Array(connection.rides.enumerated()), id: \.offset) { index, ride in
+                if let leg = way.legs[safe: index] {
+                    // The destination has its own line, so no time is
+                    // squeezed into breaking at its colon.
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            RouteBadge(route: leg.route.name, mode: leg.mode)
+                            time(ride)
+                        }
+                        Text("→ \(leg.to.name) \(JourneyFormatting.clock(ride.arrive.at, approximate: ride.arrive.isApproximate))")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private var line: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(connection.rides.enumerated()), id: \.offset) { index, ride in
+                if index > 0 {
+                    Image(systemName: "arrow.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                }
+                if let leg = way.legs[safe: index] {
+                    RouteBadge(route: leg.route.name, mode: leg.mode)
+                        .fixedSize()
+                    time(ride)
+                }
+            }
+            Spacer(minLength: 4)
+            if let leave = leaveText { caption(leave) }
+        }
+    }
+
     private var leaveText: String? {
+        showsLeave ? Self.leaveText(connection, way: way, now: now, asClock: leaveAsClock) : nil
+    }
+
+    /// "leave in 6 min" (or "leave 07:27"), or without a walk to the first
+    /// stop, "from Ballinteer Pk".
+    static func leaveText(_ connection: ConnectionPlanner.Connection, way: Journey.Way, now: Date, asClock: Bool) -> String? {
         guard let leaveBy = connection.leaveBy else {
             return way.legs.first.map { "from \($0.from.name)" }
         }
-        return leaveAsClock ? "leave \(JourneyFormatting.clock(leaveBy))" : JourneyFormatting.leaveText(leaveBy, now: now)
+        return asClock ? "leave \(JourneyFormatting.clock(leaveBy))" : JourneyFormatting.leaveText(leaveBy, now: now)
     }
 
     private func caption(_ text: String) -> some View {
@@ -193,6 +228,7 @@ struct ConnectionLegs: View {
             Text(JourneyFormatting.clock(ride.depart.at))
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
+                .fixedSize()
             if ride.depart.source == .live, !ride.untracked {
                 Circle()
                     .frame(width: 5, height: 5)

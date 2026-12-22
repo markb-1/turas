@@ -110,6 +110,7 @@ final class RouteFocusModel: ObservableObject {
     private let clock: AppClock
     private let headsignLookup: [String: String]
     private let centre: CLLocationCoordinate2D
+    private let openedAtStop: Bool
     /// For the walking time; HomeModel keeps it up to date.
     @Published var userLocation: CLLocationCoordinate2D?
     /// Where the camera should go, said as soon as there is a stop to show
@@ -157,6 +158,9 @@ final class RouteFocusModel: ObservableObject {
         self.headsign = target.headsign
         self.requestedStop = target.stop
         self.centre = centre
+        self.openedAtStop = target.stop.map {
+            GeoUtils.straightLineDistance(lat1: centre.latitude, lon1: centre.longitude, lat2: $0.lat, lon2: $0.lon) < 1
+        } ?? false
         self.userLocation = userLocation
         self.source = source
         self.staticData = staticData
@@ -302,9 +306,10 @@ final class RouteFocusModel: ObservableObject {
     }
 
     /// Metres from the map centre to the highlighted stop (shown when the
-    /// user's location is unknown).
+    /// user's location is unknown); nil when opened at the stop itself (a
+    /// saved route, a journey's leg, a stop view), where it is always 0.
     var distanceFromCentre: Int? {
-        guard let stop = highlightedStop else { return nil }
+        guard !openedAtStop, let stop = highlightedStop else { return nil }
         return Int(Self.distance(from: centre, to: stop).rounded())
     }
 

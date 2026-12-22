@@ -23,6 +23,14 @@ struct JourneyBuilderView: View {
                                 .accessibilityIdentifier("builder.cancel")
                         }
                     }
+                    // Up here it stays on screen at every text size.
+                    ToolbarItem(placement: .confirmationAction) {
+                        if builder.step == .save {
+                            Button("Save", action: onSave)
+                                .disabled(builder.way == nil)
+                                .accessibilityIdentifier("builder.save")
+                        }
+                    }
                 }
         }
         .presentationDetents([.medium, .large])
@@ -124,7 +132,7 @@ struct JourneyBuilderView: View {
                     HStack(spacing: 10) {
                         RouteBadge(route: choice.departure.route, mode: choice.mode)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("towards \(choice.departure.destination)")
+                            Text(choice.departure.headsign.map { "towards \($0)" } ?? NearbyDeparture.unknownDestination)
                                 .foregroundStyle(Theme.ink)
                             Text("\(choice.stop.name) · \(DepartureFormatting.walkText(minutes: GeoUtils.walkingMinutes(metres: Double(choice.metres))))")
                                 .font(.caption)
@@ -159,17 +167,14 @@ struct JourneyBuilderView: View {
                         .accessibilityIdentifier("builder.name")
                 }
             }
-            Section {
-                if builder.canAddLeg {
-                    Button("Then… (a third leg)") {
+            if builder.canAddLeg {
+                Section {
+                    Button("Then… (add another)") {
                         Task { await builder.then() }
                     }
+                    .foregroundStyle(Theme.brand)
                     .accessibilityIdentifier("builder.then")
                 }
-                Button("Save", action: onSave)
-                    .font(.body.weight(.semibold))
-                    .disabled(builder.way == nil)
-                    .accessibilityIdentifier("builder.save")
             }
         }
     }
