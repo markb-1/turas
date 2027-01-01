@@ -84,7 +84,7 @@ final class MapShotsTests: XCTestCase {
         if app.buttons["home.priming.allow"].waitForExistence(timeout: 3) {
             app.buttons["home.priming.allow"].tap()
             let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow While Using App"]
-            if allow.waitForExistence(timeout: 5) { allow.tap() }
+            if allow.waitForExistence(timeout: 90) { allow.tap() }
         }
         waitForRow()
         shot("timeline-bus")

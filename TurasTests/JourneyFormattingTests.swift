@@ -127,6 +127,10 @@ final class JourneyFormattingTests: XCTestCase {
         XCTAssertEqual(F.emptyLabel(.noRides(leg: 0, next: at(160)), way: way, now: now), "116 bus, none in the next 2 h, next 23:40")
         XCTAssertEqual(F.emptyLabel(.noRides(leg: 0, next: nil), way: way, now: now), "No 116 in the next 2 h")
         XCTAssertEqual(F.emptyLabel(.waiting, way: way, now: now), "Loading…")
+        // The 14's number is also in the time.
+        XCTAssertEqual(F.emptyLabel(.noneCatchable(leg: 0, tooLate: at(-413), cancelled: []), way: S.viaDundrum, now: at(-412)),
+                       "14 bus, too late to catch the 14:07 bus")
+        XCTAssertEqual(F.emptyLabel(.noRides(leg: 0, next: nil), way: S.viaDundrum, now: at(-412)), "No 14 in the next 2 h")
         XCTAssertEqual(F.emptyText(.unsupported, way: way, now: now), "Journeys need a server update")
     }
 

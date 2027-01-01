@@ -56,9 +56,9 @@ final class HomeSmokeTests: XCTestCase {
         allow.tap()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allowWhileUsing = springboard.buttons["Allow While Using App"]
-        if allowWhileUsing.waitForExistence(timeout: 5) {
-            allowWhileUsing.tap()
-        }
+        // A slow machine has taken 46 s to show it.
+        XCTAssertTrue(allowWhileUsing.waitForExistence(timeout: 90), "iOS asks for the location")
+        allowWhileUsing.tap()
         // The first screenshot must not catch the card on its way out.
         XCTAssertTrue(waitForDisappearance(element("home.priming")), "the priming card goes once location is decided")
     }

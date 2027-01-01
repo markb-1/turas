@@ -141,6 +141,8 @@ enum ConnectionPlanner {
         var isMissing: Bool { rides.contains(where: \.untracked) }
         /// Bus and train legs known from trip updates, with no vehicle.
         var estimatedLegs: Int { rides.indices.filter { !rides[$0].untracked && rides[$0].depart.source == .realtime && modes[safe: $0] != .luas }.count }
+        /// How unsure it is, least first: `best` and `beats` rank by the same.
+        var doubt: (unsure: Int, estimated: Int) { (unsureLegs.count, estimatedLegs) }
         /// The bus and train legs nothing tracks (yet): each says so, and
         /// the connection is never sure, whatever its slack. A timetable
         /// tram is not held against it: trams keep time.
@@ -416,9 +418,8 @@ enum ConnectionPlanner {
         let pool = present.isEmpty ? possible : present
         guard let earliest = pool.map(\.arrive).min() else { return nil }
         let near = pool.filter { $0.arrive <= earliest.addingTimeInterval(surerWithin) }
-        func doubt(_ connection: Connection) -> (Int, Int) { (connection.unsureLegs.count, connection.estimatedLegs) }
-        guard let least = near.map(doubt).min(by: <) else { return nil }
-        let surest = near.filter { doubt($0) == least }
+        guard let least = near.map(\.doubt).min(by: <) else { return nil }
+        let surest = near.filter { $0.doubt == least }
         guard let first = surest.map(\.arrive).min() else { return nil }
         return surest.filter { $0.arrive <= first.addingTimeInterval(bestTie) }.min { a, b in
             if a.uncertainLegs != b.uncertainLegs { return a.uncertainLegs < b.uncertainLegs }
@@ -520,11 +521,11 @@ enum ConnectionPlanner {
         return kept
     }
 
-    /// No less certain (a timetable tram is as good as a forecast one; a
-    /// missing bus is worse than one not due out yet), no worse a verdict,
+    /// No less certain (live, then estimated, then timetable, by bus and
+    /// train legs only; a missing bus is worse than all), no worse a verdict,
     /// and when both are tight, no less to spare.
     private static func beats(_ a: Candidate, _ b: Candidate) -> Bool {
-        guard a.connection.unsureLegs.count <= b.connection.unsureLegs.count, !a.connection.isMissing || b.connection.isMissing else { return false }
+        guard a.connection.doubt <= b.connection.doubt, !a.connection.isMissing || b.connection.isMissing else { return false }
         if a.tight.isEmpty { return true }
         return !b.tight.isEmpty && a.tightSlack >= b.tightSlack
     }

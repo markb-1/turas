@@ -287,8 +287,8 @@ is known by its time, within 90 s, as forecast trip IDs are ordinals that move u
 change names the ride it just misses (leaving in the 3 min before ready) and its
 fallback (the next ride); a tight connection carries the arrival via that fallback. A
 later leave reaching the same last ride replaces an earlier one only if it is no less
-certain (`unsureLegs`: bus and train legs only, and never a missing bus for one that is
-not) and its verdict no worse; of two tight ones the one with more
+certain (`doubt`, which best ranks by too: timetable-only then estimated legs, buses and
+trains only; and never a missing bus for one that is not) and its verdict no worse; of two tight ones the one with more
 slack stays, and when one is surer and the other roomier both show. A bus or train leg that
 is untracked or timetable-only says so ("no bus reporting", "bus not tracked yet") and is
 never sure (`isSure`: no tick in its verdict, nor the journey view's big one: an unsure best
