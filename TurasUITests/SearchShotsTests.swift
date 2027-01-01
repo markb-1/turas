@@ -103,7 +103,7 @@ final class SearchShotsTests: XCTestCase {
         allow.tap()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allowWhileUsing = springboard.buttons["Allow While Using App"]
-        if allowWhileUsing.waitForExistence(timeout: 20) {
+        if allowWhileUsing.waitForExistence(timeout: 90) {
             allowWhileUsing.tap()
         }
         sleep(1)

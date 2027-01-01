@@ -142,9 +142,9 @@ final class SavedSmokeTests: XCTestCase {
         if allow.waitForExistence(timeout: 3) {
             allow.tap()
             let allowWhileUsing = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow While Using App"]
-            if allowWhileUsing.waitForExistence(timeout: 20) {
-                allowWhileUsing.tap()
-            }
+            // A slow machine has taken 46 s to show it.
+            XCTAssertTrue(allowWhileUsing.waitForExistence(timeout: 90), "iOS asks for the location")
+            allowWhileUsing.tap()
             XCTAssertTrue(waitForDisappearance(element("home.priming")))
         }
         XCTAssertTrue(matching(prefix: "timeline.row.").firstMatch.waitForExistence(timeout: timeout))
