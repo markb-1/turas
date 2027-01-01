@@ -106,7 +106,7 @@ xcodebuild test -project Turas.xcodeproj -scheme Turas \
 
 The `TurasTests` unit tests cover distance and mode helpers, the home, nearby, search and route-focus models, configuration parsing, the server client (through a `URLProtocol` stub), the static-data cache, favourites, VoiceOver text, and decoding of the server's golden JSON in `TurasTests/Fixtures/` (byte-identical copies of the server's `testdata/contract/`).
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the tests on every push and pull request on macOS, with placeholder xcconfig files.
+GitHub Actions (`.github/workflows/ci.yml`) runs the unit tests on macOS for every pull request and every push to `main`, with placeholder xcconfig files. The UI tests run locally before a merge, or on GitHub when started by hand.
 
 ## Project structure
 
