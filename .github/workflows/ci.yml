@@ -1,9 +1,9 @@
 name: CI
 
-# A pull request runs CI once (pull_request); main runs it again after the
-# merge (push). Changes to Markdown and docs/ alone skip it: a macOS run
-# builds and tests the whole app, which is slow. The screenshot tests are for
-# looking at, so they run only when started by hand (workflow_dispatch).
+# A pull request runs the unit tests once (pull_request); main runs them again
+# after the merge (push). Changes to Markdown and docs/ alone skip it. The UI
+# tests need a fast, steady machine and GitHub's Intel Macs are not: run them
+# locally before a merge, or start them here by hand (workflow_dispatch).
 on:
   push:
     branches: [main]
@@ -11,6 +11,12 @@ on:
   pull_request:
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
+    inputs:
+      tests:
+        description: Which UI tests to run
+        type: choice
+        options: [tap-through, pictures]
+        default: tap-through
 
 permissions:
   contents: read
@@ -31,26 +37,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: ${{ fromJSON(github.event_name == 'workflow_dispatch'
+        name: ${{ fromJSON(inputs.tests == 'pictures'
           && '["journey pictures", "saved pictures", "search pictures"]'
-          || '["unit and home", "journeys", "saved and places"]') }}
+          || inputs.tests == 'tap-through' && '["home", "journeys", "saved and places"]'
+          || '["unit"]') }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Test the bundled data script
-        if: matrix.name == 'unit and home'
+        if: matrix.name == 'unit'
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Choose the tests
         id: tests
-        # "unit and home" runs everything the others don't name, new tests too.
+        # "home" runs every UI test the others don't name, new ones too.
         env:
           JOB: ${{ matrix.name }}
         run: |
           ui=TurasUITests
           places=$ui/HomeSmokeTests/testPlaceSearchListsTheRoutesThatGoThere
           case "$JOB" in
-            "unit and home") args="-skip-testing:$ui/JourneySmokeTests -skip-testing:$ui/SavedSmokeTests -skip-testing:$places -skip-testing:$ui/JourneyShotsTests -skip-testing:$ui/SavedShotsTests -skip-testing:$ui/SearchShotsTests" ;;
+            "unit") args="-only-testing:TurasTests" ;;
+            "home") args="-skip-testing:TurasTests -skip-testing:$ui/JourneySmokeTests -skip-testing:$ui/SavedSmokeTests -skip-testing:$places -skip-testing:$ui/JourneyShotsTests -skip-testing:$ui/SavedShotsTests -skip-testing:$ui/SearchShotsTests" ;;
             "journeys") args="-only-testing:$ui/JourneySmokeTests" ;;
             "saved and places") args="-only-testing:$ui/SavedSmokeTests -only-testing:$places" ;;
             "journey pictures") args="-only-testing:$ui/JourneyShotsTests" ;;

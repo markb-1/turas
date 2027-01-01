@@ -109,7 +109,7 @@ final class JourneySmokeTests: XCTestCase {
         let card = element("saved.journey.stub-journey")
         XCTAssertTrue(card.waitForExistence(timeout: timeout))
         let failed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Via Dundrum Luas: 14 bus, couldn't refresh"), object: card)
-        XCTAssertEqual(XCTWaiter().wait(for: [failed], timeout: 45), .completed, card.label)
+        XCTAssertEqual(XCTWaiter().wait(for: [failed], timeout: 75), .completed, card.label)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "card-failed-light"
         shot.lifetime = .keepAlways

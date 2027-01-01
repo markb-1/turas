@@ -16,13 +16,15 @@ xcodebuild test -project Turas.xcodeproj -scheme Turas \
 
 - `Turas.xcodeproj` is generated and gitignored. Edit `project.yml`, never the project.
 - CI (`.github/workflows/ci.yml`, macos-26-intel) writes placeholder xcconfig files,
-  runs `xcodegen generate`, builds and tests on the newest iPhone simulator. The tests are
-  split over three jobs that run at once; "unit and home" runs every test the others don't
-  name, so a new one needs no change there. It runs once per pull request and again on
-  `main` after a merge; changes to Markdown and `docs/` alone skip it. The screenshot tests
-  (`JourneyShotsTests`, `SavedShotsTests`, `SearchShotsTests`) are left out of both: start
-  them by hand when a screen changes (`gh workflow run CI --ref <branch>`), and skip any new
-  `*ShotsTests` class in "unit and home" too.
+  runs `xcodegen generate` and the unit tests on the newest iPhone simulator. It runs once
+  per pull request and again on `main` after a merge; changes to Markdown and `docs/` alone
+  skip it. It does not run the UI tests: GitHub's Intel Macs vary too much in speed.
+- Before merging an app change, run the tap-through UI tests (`HomeSmokeTests`,
+  `JourneySmokeTests`, `SavedSmokeTests`) locally, or with `gh workflow run CI --ref <branch>`
+  ("home" runs every UI test the other jobs don't name). When a screen changes, run the
+  screenshot tests too (`-f tests=pictures`); name any new `*ShotsTests` class in `ci.yml`.
+  Local test runs need macOS developer mode (`DevToolsSecurity -status`), or they hang as
+  the app launches.
 - Never commit `Configuration/*.xcconfig`: they hold the server URL and API key.
 - `Supporting/Info.plist` is shared by both configurations and has no ATS settings. When
   `TURAS_SERVER_URL` is `http://`, the `Supporting/add-ats-exception.sh` build phase adds
