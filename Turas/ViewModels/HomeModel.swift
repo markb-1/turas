@@ -116,7 +116,8 @@ final class HomeModel: ObservableObject {
     }
 
     /// How long "Saved · Undo" stays.
-    static let saveNoteDuration: Duration = .seconds(4)
+    nonisolated static let saveNoteDuration: Duration = .seconds(4)
+    private let saveNoteDuration: Duration
     @Published private(set) var saveNote: SaveNote?
     private var undoSave: (() -> Void)?
     private var saveNoteTask: Task<Void, Never>?
@@ -167,6 +168,7 @@ final class HomeModel: ObservableObject {
         clock: AppClock = .system,
         announce: @escaping @MainActor (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) },
         isVoiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
+        saveNoteDuration: Duration = HomeModel.saveNoteDuration,
         refreshRoutes: RouteRefresh? = nil,
         makeFocus: @escaping FocusFactory,
         makeStop: @escaping StopFactory,
@@ -180,6 +182,7 @@ final class HomeModel: ObservableObject {
         self.clock = clock
         self.announce = announce
         self.isVoiceOverRunning = isVoiceOverRunning
+        self.saveNoteDuration = saveNoteDuration
         self.location = location
         self.makeFocus = makeFocus
         self.makeStop = makeStop
@@ -901,8 +904,9 @@ final class HomeModel: ObservableObject {
         announce(note.text)
         guard !isVoiceOverRunning() else { return }
         let clock = clock
+        let duration = saveNoteDuration
         saveNoteTask = Task { [weak self] in
-            guard (try? await clock.sleep(Self.saveNoteDuration)) != nil else { return }
+            guard (try? await clock.sleep(duration)) != nil else { return }
             self?.clearSaveNote()
         }
     }

@@ -15,10 +15,16 @@ xcodebuild test -project Turas.xcodeproj -scheme Turas \
 ```
 
 - `Turas.xcodeproj` is generated and gitignored. Edit `project.yml`, never the project.
-- CI (`.github/workflows/ci.yml`, macos-latest) writes placeholder xcconfig files,
-  runs `xcodegen generate` and `xcodebuild test` on the newest iPhone simulator. It runs
-  once per pull request and again on `main` after a merge (about ten minutes); changes
-  to Markdown and `docs/` alone skip it.
+- CI (`.github/workflows/ci.yml`, macos-26-intel) writes placeholder xcconfig files,
+  runs `xcodegen generate` and the unit tests on the newest iPhone simulator. It runs once
+  per pull request and again on `main` after a merge; changes to Markdown and `docs/` alone
+  skip it. It does not run the UI tests: GitHub's Intel Macs vary too much in speed.
+- Before merging an app change, run the tap-through UI tests (`HomeSmokeTests`,
+  `JourneySmokeTests`, `SavedSmokeTests`) locally, or with `gh workflow run CI --ref <branch>`
+  ("home" runs every UI test the other jobs don't name). When a screen changes, run the
+  screenshot tests too (`-f tests=pictures`); name any new `*ShotsTests` class in `ci.yml`.
+  Local test runs need macOS developer mode (`DevToolsSecurity -status`), or they hang as
+  the app launches.
 - Never commit `Configuration/*.xcconfig`: they hold the server URL and API key.
 - `Supporting/Info.plist` is shared by both configurations and has no ATS settings. When
   `TURAS_SERVER_URL` is `http://`, the `Supporting/add-ats-exception.sh` build phase adds
@@ -34,7 +40,8 @@ xcodebuild test -project Turas.xcodeproj -scheme Turas \
 - UI tests (`-only-testing:TurasUITests`) launch the app with `TURAS_UITEST_STUB=1`, so
   Debug builds answer from `UITestStubServer` and a canned place search (no server or
   network). Stub runs keep saved items and the last tab in their own defaults suite,
-  emptied at each launch unless `TURAS_UITEST_KEEP_SAVED=1`. `TEST_RUNNER_TURAS_UITEST_LIVE=1 xcodebuild test ...` runs them against the
+  emptied at each launch unless `TURAS_UITEST_KEEP_SAVED=1`. `TURAS_UITEST_HOLD_NOTE=1` keeps
+  "Saved · Undo" up for a minute, for slow machines. `TEST_RUNNER_TURAS_UITEST_LIVE=1 xcodebuild test ...` runs them against the
   real server and MapKit. Set the simulator's location first
   (`xcrun simctl location <id> set 53.3441,-6.2595`); to see the priming card again,
   `xcrun simctl privacy <id> reset location com.turas.Turas`.

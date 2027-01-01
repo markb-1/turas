@@ -533,6 +533,24 @@ final class SavedJourneyTests: XCTestCase {
         XCTAssertNil(model.plan(S.toStephensGreen, now: clock.now).ways[0].empty, "it has answered: its times stay")
     }
 
+    func testRetryAsksAtOnceForALegThatNeverAnswered() async {
+        let store = FavouritesStore(defaults: defaults)
+        store.save(S.toStephensGreen)
+        let rides = await scripted()
+        await rides.setError(URLError(.timedOut), route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        let model = makeModel(store, rides: rides)
+        model.show()
+        await waitUntil { self.clock.sleeperCount == 1 }
+        clock.advance(by: 30)
+        await waitUntil { model.plan(S.toStephensGreen, now: self.clock.now).ways[0].empty == .failed(leg: 0) }
+
+        await rides.setError(nil, route: "14", from: S.ballinteer.id, to: S.dundrumBus.id)
+        model.retry()
+        await waitUntil("without waiting for the next refresh") { model.plan(S.toStephensGreen, now: self.clock.now).ways[0].empty == nil }
+        XCTAssertFalse(model.plan(S.toStephensGreen, now: clock.now).ways[0].connections.isEmpty)
+        model.hide()
+    }
+
     func testAGoneLegDoesNotMakeTheJourneyOld() async {
         let store = FavouritesStore(defaults: defaults)
         store.save(S.toStephensGreen)

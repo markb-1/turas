@@ -7,13 +7,15 @@ import XCTest
 /// starts from nothing saved (`TURAS_UITEST_KEEP_SAVED=1` keeps it).
 final class SavedSmokeTests: XCTestCase {
     private var app: XCUIApplication!
-    private let timeout: TimeInterval = 10
+    /// Under the app's 30 s refresh, or a screen that missed its first fetch passes.
+    private let timeout: TimeInterval = 20
 
     override func setUpWithError() throws {
         continueAfterFailure = false
         try XCTSkipIf(ProcessInfo.processInfo.environment["TURAS_UITEST_LIVE"] == "1", "needs the stub's stops and a fresh Saved list")
         app = XCUIApplication()
         app.launchEnvironment["TURAS_UITEST_STUB"] = "1"
+        app.launchEnvironment["TURAS_UITEST_HOLD_NOTE"] = "1"
     }
 
     func testStarsFillTheSavedTab() {
