@@ -164,7 +164,7 @@ final class JourneySmokeTests: XCTestCase {
         if allow.waitForExistence(timeout: 3) {
             allow.tap()
             let allowWhileUsing = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow While Using App"]
-            if allowWhileUsing.waitForExistence(timeout: 5) {
+            if allowWhileUsing.waitForExistence(timeout: 20) {
                 allowWhileUsing.tap()
             }
             XCTAssertTrue(waitForDisappearance(element("home.priming")))

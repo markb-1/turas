@@ -56,7 +56,7 @@ final class HomeSmokeTests: XCTestCase {
         allow.tap()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allowWhileUsing = springboard.buttons["Allow While Using App"]
-        if allowWhileUsing.waitForExistence(timeout: 5) {
+        if allowWhileUsing.waitForExistence(timeout: 20) {
             allowWhileUsing.tap()
         }
         // The first screenshot must not catch the card on its way out.
