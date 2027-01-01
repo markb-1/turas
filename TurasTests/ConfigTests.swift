@@ -42,6 +42,12 @@ final class ConfigTests: XCTestCase {
         XCTAssertNil(AppDependencies.uiTestColorScheme(["TURAS_UITEST_STUB": "1"]), "follows the device")
         XCTAssertNil(AppDependencies.uiTestColorScheme(["TURAS_UITEST_APPEARANCE": "dark"]), "a normal run ignores it")
     }
+
+    func testOnlyAStubRunHoldsTheSaveNote() {
+        XCTAssertEqual(AppDependencies.saveNoteDuration(environment: ["TURAS_UITEST_STUB": "1", "TURAS_UITEST_HOLD_NOTE": "1"]), .seconds(60))
+        XCTAssertEqual(AppDependencies.saveNoteDuration(environment: ["TURAS_UITEST_STUB": "1"]), .seconds(4))
+        XCTAssertEqual(AppDependencies.saveNoteDuration(environment: ["TURAS_UITEST_HOLD_NOTE": "1"]), .seconds(4), "a normal run ignores it")
+    }
 }
 
 /// The manifest Apple reads must ship in the app and say what the code does.

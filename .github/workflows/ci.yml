@@ -2,7 +2,7 @@ name: CI
 
 # A pull request runs CI once (pull_request); main runs it again after the
 # merge (push). Changes to Markdown and docs/ alone skip it: a macOS run
-# builds and tests the whole app, which takes about ten minutes.
+# builds and tests the whole app, which is slow.
 on:
   push:
     branches: [main]
@@ -22,16 +22,48 @@ concurrency:
 
 jobs:
   test:
+    name: test (${{ matrix.name }})
     # Intel: GitHub's Apple silicon runners (macos-latest) are often full.
     runs-on: macos-26-intel
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # "unit and home" runs every class the others don't name, new ones too.
+        include:
+          - name: unit and home
+            tests: >-
+              -skip-testing:TurasUITests/JourneySmokeTests
+              -skip-testing:TurasUITests/SavedSmokeTests
+              -skip-testing:TurasUITests/JourneyShotsTests
+              -skip-testing:TurasUITests/SavedShotsTests
+              -skip-testing:TurasUITests/SearchShotsTests
+          - name: journeys and saved
+            tests: >-
+              -only-testing:TurasUITests/JourneySmokeTests
+              -only-testing:TurasUITests/SavedSmokeTests
+          - name: journey pictures
+            tests: -only-testing:TurasUITests/JourneyShotsTests
+          - name: saved and search pictures
+            tests: >-
+              -only-testing:TurasUITests/SavedShotsTests
+              -only-testing:TurasUITests/SearchShotsTests
     steps:
       - uses: actions/checkout@v4
 
       - name: Test the bundled data script
+        if: matrix.name == 'unit and home'
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        # Homebrew has no Intel build and takes 8 minutes to compile one.
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Write placeholder configuration
         # The real xcconfig files hold the server address and API key and
@@ -60,17 +92,29 @@ jobs:
           ')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
-      - name: Boot the simulator at College Green
+      - name: Start the simulator
+        # It finishes booting while the app builds.
+        run: xcrun simctl boot "${{ steps.simulator.outputs.udid }}"
+
+      - name: Build
         run: |
-          xcrun simctl boot "${{ steps.simulator.outputs.udid }}" || true
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project Turas.xcodeproj \
+            -scheme Turas \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Wait for the simulator, at College Green
+        run: |
           xcrun simctl bootstatus "${{ steps.simulator.outputs.udid }}" -b
           xcrun simctl location "${{ steps.simulator.outputs.udid }}" set 53.3441,-6.2595
 
       - name: Test
         run: |
           set -o pipefail
-          xcodebuild test \
+          xcodebuild test-without-building \
             -project Turas.xcodeproj \
             -scheme Turas \
             -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
-            CODE_SIGNING_ALLOWED=NO
+            ${{ matrix.tests }}

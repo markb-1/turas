@@ -142,6 +142,15 @@ final class AppDependencies {
     }
     #endif
 
+    /// How long "Saved · Undo" stays. `TURAS_UITEST_HOLD_NOTE=1` keeps it a
+    /// minute in a stub run: a slow CI machine can take over 4 s to look.
+    nonisolated static func saveNoteDuration(environment: [String: String]) -> Duration {
+        #if DEBUG
+        if isUITestStub(environment), environment["TURAS_UITEST_HOLD_NOTE"] == "1" { return .seconds(60) }
+        #endif
+        return HomeModel.saveNoteDuration
+    }
+
     /// The home screen's models, wired to the live services.
     func makeHomeModel() -> HomeModel {
         let clock = clock
@@ -162,7 +171,8 @@ final class AppDependencies {
         let refreshRoutes: HomeModel.RouteRefresh = {
             await staticData.refreshRoutesIfStale()
         }
-        return HomeModel(nearby: nearby, search: search, stations: stations, saved: saved, location: locationService, clock: clock, refreshRoutes: refreshRoutes, makeFocus: { target, centre, userLocation in
+        return HomeModel(nearby: nearby, search: search, stations: stations, saved: saved, location: locationService, clock: clock,
+                         saveNoteDuration: Self.saveNoteDuration(environment: ProcessInfo.processInfo.environment), refreshRoutes: refreshRoutes, makeFocus: { target, centre, userLocation in
             RouteFocusModel(
                 target: target, centre: centre, userLocation: userLocation,
                 source: serverService, staticData: staticData, shapes: routeShapeService, clock: clock

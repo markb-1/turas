@@ -14,6 +14,7 @@ final class SavedSmokeTests: XCTestCase {
         try XCTSkipIf(ProcessInfo.processInfo.environment["TURAS_UITEST_LIVE"] == "1", "needs the stub's stops and a fresh Saved list")
         app = XCUIApplication()
         app.launchEnvironment["TURAS_UITEST_STUB"] = "1"
+        app.launchEnvironment["TURAS_UITEST_HOLD_NOTE"] = "1"
     }
 
     func testStarsFillTheSavedTab() {
