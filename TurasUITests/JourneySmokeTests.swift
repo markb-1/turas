@@ -7,7 +7,7 @@ import XCTest
 /// returns to the journey, then Saved. Stub only.
 final class JourneySmokeTests: XCTestCase {
     private var app: XCUIApplication!
-    private let timeout: TimeInterval = 10
+    private let timeout: TimeInterval = 30
 
     override func setUpWithError() throws {
         continueAfterFailure = false

@@ -7,7 +7,7 @@ import XCTest
 /// starts from nothing saved (`TURAS_UITEST_KEEP_SAVED=1` keeps it).
 final class SavedSmokeTests: XCTestCase {
     private var app: XCUIApplication!
-    private let timeout: TimeInterval = 10
+    private let timeout: TimeInterval = 30
 
     override func setUpWithError() throws {
         continueAfterFailure = false

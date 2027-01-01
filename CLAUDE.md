@@ -17,9 +17,12 @@ xcodebuild test -project Turas.xcodeproj -scheme Turas \
 - `Turas.xcodeproj` is generated and gitignored. Edit `project.yml`, never the project.
 - CI (`.github/workflows/ci.yml`, macos-26-intel) writes placeholder xcconfig files,
   runs `xcodegen generate`, builds and tests on the newest iPhone simulator. The tests are
-  split over four jobs that run at once; "unit and home" runs every test class the others
-  don't name, so a new UI test class needs no change there. It runs once per pull request
-  and again on `main` after a merge; changes to Markdown and `docs/` alone skip it.
+  split over three jobs that run at once; "unit and home" runs every test the others don't
+  name, so a new one needs no change there. It runs once per pull request and again on
+  `main` after a merge; changes to Markdown and `docs/` alone skip it. The screenshot tests
+  (`JourneyShotsTests`, `SavedShotsTests`, `SearchShotsTests`) are left out of both: start
+  them by hand when a screen changes (`gh workflow run CI --ref <branch>`), and skip any new
+  `*ShotsTests` class in "unit and home" too.
 - Never commit `Configuration/*.xcconfig`: they hold the server URL and API key.
 - `Supporting/Info.plist` is shared by both configurations and has no ATS settings. When
   `TURAS_SERVER_URL` is `http://`, the `Supporting/add-ats-exception.sh` build phase adds

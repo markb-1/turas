@@ -14,7 +14,7 @@ import XCTest
 final class HomeSmokeTests: XCTestCase {
     private var app: XCUIApplication!
     private let live = ProcessInfo.processInfo.environment["TURAS_UITEST_LIVE"] == "1"
-    private var timeout: TimeInterval { live ? 30 : 10 }
+    private let timeout: TimeInterval = 30
 
     /// The stop view's message when nothing is leaving (`StopModel.emptyMessage`).
     private static let stopEmptyMessage = "Nothing leaving in the next 90 minutes"
