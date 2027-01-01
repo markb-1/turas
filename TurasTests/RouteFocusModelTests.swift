@@ -91,7 +91,8 @@ final class RouteFocusModelTests: XCTestCase {
         source: FakeFocusSource = FakeFocusSource(),
         staticSource: FakeStaticSource,
         shapes: [String: [RouteShape]],
-        userLocation: CLLocationCoordinate2D? = nil
+        userLocation: CLLocationCoordinate2D? = nil,
+        openedAt: CLLocationCoordinate2D? = nil
     ) -> RouteFocusModel {
         let store = StaticDataStore(
             source: staticSource,
@@ -100,7 +101,7 @@ final class RouteFocusModelTests: XCTestCase {
             bundledRoutes: { [:] }
         )
         return RouteFocusModel(
-            target: target, centre: centre, userLocation: userLocation, source: source, staticData: store,
+            target: target, centre: openedAt ?? centre, userLocation: userLocation, source: source, staticData: store,
             shapes: RouteShapeService(shapes: shapes), clock: clock.appClock, headsignLookup: ["39A_0": "Ongar", "39A_1": "UCD"]
         )
     }
@@ -602,6 +603,21 @@ final class RouteFocusModelTests: XCTestCase {
         await unknown.start()
         XCTAssertEqual(unknown.title, "Destination unknown")
         unknown.stop()
+    }
+
+    /// A saved route, a journey's leg or a stop view opens route focus at
+    /// the stop itself: without a location, "0 m" from there says nothing.
+    func testStopLineHasNoDistanceWhenOpenedAtTheStopItself() async {
+        let dame = CLLocationCoordinate2D(latitude: outbound[1].lat, longitude: outbound[1].lon)
+        let model = makeModel(target: target(stop: FocusStop(outbound[1])), staticSource: await staticSource(), shapes: [:], openedAt: dame)
+        await model.start()
+        XCTAssertEqual(model.stopLine, "Dame Street")
+        model.stop()
+        let located = makeModel(target: target(stop: FocusStop(outbound[1])), staticSource: await staticSource(), shapes: [:],
+                                userLocation: centre, openedAt: dame)
+        await located.start()
+        XCTAssertEqual(located.stopLine, "Dame Street · 7 min walk", "the user's own distance still shows")
+        located.stop()
     }
 
     func testStopLineSaysSoWhenTheRouteHasNoStops() async {

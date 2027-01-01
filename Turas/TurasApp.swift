@@ -85,12 +85,18 @@ final class AppDependencies {
             cacheDirectory: Self.staticDataCacheDirectory(environment: environment)
         )
         self.favourites = FavouritesStore(defaults: Self.favouritesDefaults(environment: environment))
+        #if DEBUG
+        if Self.isUITestStub(environment), environment["TURAS_UITEST_JOURNEYS"] == "1" {
+            favourites.save(UITestStubServer.journey)
+        }
+        #endif
     }
 
     /// Where the saved items and last tab live. A UI-test stub run uses its
     /// own suite, emptied at launch unless `TURAS_UITEST_KEEP_SAVED=1` (a
     /// relaunch that checks what was remembered), so every test starts from
-    /// nothing saved on the Bus tab.
+    /// nothing saved on the Bus tab (`TURAS_UITEST_JOURNEYS=1`: but the stub's
+    /// journey).
     static func favouritesDefaults(environment: [String: String]) -> UserDefaults {
         #if DEBUG
         if isUITestStub(environment), let defaults = UserDefaults(suiteName: uiTestDefaultsSuite) {
@@ -136,13 +142,22 @@ final class AppDependencies {
     }
     #endif
 
+    /// How long "Saved · Undo" stays. `TURAS_UITEST_HOLD_NOTE=1` keeps it a
+    /// minute in a stub run: a slow CI machine can take over 4 s to look.
+    nonisolated static func saveNoteDuration(environment: [String: String]) -> Duration {
+        #if DEBUG
+        if isUITestStub(environment), environment["TURAS_UITEST_HOLD_NOTE"] == "1" { return .seconds(60) }
+        #endif
+        return HomeModel.saveNoteDuration
+    }
+
     /// The home screen's models, wired to the live services.
     func makeHomeModel() -> HomeModel {
         let clock = clock
         let nearby = NearbyModel(source: serverService, clock: clock)
         let search = SearchModel(source: serverService, places: placeSearch)
         let stations = StationStore(source: serverService)
-        let saved = SavedModel(store: favourites, stops: serverService, routes: serverService, clock: clock)
+        let saved = SavedModel(store: favourites, stops: serverService, routes: serverService, rides: serverService, clock: clock)
         let serverService = serverService
         let staticData = staticData
         let routeShapeService = routeShapeService
@@ -156,13 +171,20 @@ final class AppDependencies {
         let refreshRoutes: HomeModel.RouteRefresh = {
             await staticData.refreshRoutesIfStale()
         }
-        return HomeModel(nearby: nearby, search: search, stations: stations, saved: saved, location: locationService, clock: clock, refreshRoutes: refreshRoutes, makeFocus: { target, centre, userLocation in
+        return HomeModel(nearby: nearby, search: search, stations: stations, saved: saved, location: locationService, clock: clock,
+                         saveNoteDuration: Self.saveNoteDuration(environment: ProcessInfo.processInfo.environment), refreshRoutes: refreshRoutes, makeFocus: { target, centre, userLocation in
             RouteFocusModel(
                 target: target, centre: centre, userLocation: userLocation,
                 source: serverService, staticData: staticData, shapes: routeShapeService, clock: clock
             )
         }, makeStop: { target, userLocation in
             StopModel(target: target, userLocation: userLocation, source: serverService, clock: clock)
+        }, makeJourney: { journey in
+            JourneyModel(journey: journey, shapes: routeShapeService, source: serverService, clock: clock)
+        }, makeBuilder: { [favourites] start, stopsAfter in
+            JourneyBuilderModel(start: start, stopsAfter: stopsAfter, nearby: serverService,
+                                loadStops: { route, direction in await staticData.stops(for: route, direction: direction) },
+                                stations: stations, store: favourites)
         })
     }
 }

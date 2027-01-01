@@ -1,19 +1,21 @@
 import SwiftUI
 
-/// The Saved tab: the saved routes, each a timeline row with its next
+/// The Saved tab: the saved journeys (each way's best connection, paired
+/// on every tick), the saved routes, each a timeline row with its next
 /// times at its stop, then the saved stops with the next two routes leaving.
-/// A row opens route focus or the stop view. Edit reorders and deletes
+/// A row opens the journey view, route focus or the stop view. Edit reorders and deletes
 /// (a row can also be swiped away). Times tick every 5 s against the
 /// model's clock and drop out once left, as in the timeline.
 struct SavedListView: View {
     @ObservedObject var saved: SavedModel
     let onSelectRoute: (SavedRouteStop) -> Void
     let onSelectStop: (SavedStop) -> Void
+    var onSelectJourney: (Journey) -> Void = { _ in }
 
     @State private var editMode: EditMode = .inactive
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    static let emptyMessage = "Star a stop or route to keep it here."
+    static let emptyMessage = "Star a stop or route to keep it here. In a route, tap Then… to join it to another."
     /// In place of an item's times when it has not answered for 2 minutes.
     static let staleText = "Couldn't refresh"
 
@@ -40,6 +42,17 @@ struct SavedListView: View {
 
     private func rows(now: Date) -> some View {
         List {
+            if !list.journeys.isEmpty {
+                Section {
+                    ForEach(list.journeys) { journey in
+                        journeyRow(journey, now: now)
+                    }
+                    .onMove { saved.store.moveJourneys(from: $0, to: $1) }
+                    .onDelete { saved.store.deleteJourneys(at: $0) }
+                } header: {
+                    sectionHeader("Journeys", showsEdit: true)
+                }
+            }
             if !list.routes.isEmpty {
                 Section {
                     ForEach(list.routes) { route in
@@ -48,7 +61,7 @@ struct SavedListView: View {
                     .onMove { saved.store.moveRoutes(from: $0, to: $1) }
                     .onDelete { saved.store.deleteRoutes(at: $0) }
                 } header: {
-                    sectionHeader("Routes", showsEdit: true)
+                    sectionHeader("Routes", showsEdit: list.journeys.isEmpty)
                 }
             }
             if !list.stops.isEmpty {
@@ -59,7 +72,7 @@ struct SavedListView: View {
                     .onMove { saved.store.moveStops(from: $0, to: $1) }
                     .onDelete { saved.store.deleteStops(at: $0) }
                 } header: {
-                    sectionHeader("Stops", showsEdit: list.routes.isEmpty)
+                    sectionHeader("Stops", showsEdit: list.journeys.isEmpty && list.routes.isEmpty)
                 }
             }
             if let lastUpdated = saved.lastUpdated, saved.status == .loaded {
@@ -103,6 +116,19 @@ struct SavedListView: View {
             .listRowInsets(EdgeInsets(top: Theme.cardSpacing / 2, leading: Theme.gutter, bottom: Theme.cardSpacing / 2, trailing: Theme.gutter))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
+    }
+
+    private func journeyRow(_ journey: Journey, now: Date) -> some View {
+        card(
+            Button {
+                guard !editMode.isEditing else { return }
+                onSelectJourney(journey)
+            } label: {
+                JourneyCard(journey: journey, plan: saved.plan(journey, now: now), now: now, onRetry: saved.retry)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("saved.journey.\(journey.id)")
+        )
     }
 
     private func routeRow(_ route: SavedRouteStop, now: Date) -> some View {

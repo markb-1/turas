@@ -4,8 +4,9 @@ import Foundation
 import os
 import SwiftUI
 
-/// The Saved tab's times: each saved stop's board (`/departures`) and each
-/// saved route's arrivals at its stop (`/arrivals`, or the Luas forecast),
+/// The Saved tab's times: each saved stop's board (`/departures`), each
+/// saved route's arrivals at its stop (`/arrivals`, or the Luas forecast) and
+/// each journey leg's rides (`/rides`, once for a leg two ways share),
 /// fetched when the tab shows and every 30 s while it shows and the app is in
 /// the foreground, at most 4 requests at a time (the server allows a burst of
 /// 20). Showing it again within 10 s of a refresh fetches only what is new.
@@ -13,7 +14,10 @@ import SwiftUI
 /// answer and its time: one that has not answered for 2 minutes is stale
 /// and its times go, while the others stay current. The tab as a whole has
 /// failed only when every item did. A stop that left the timetable (404) is
-/// marked gone and not asked again.
+/// marked gone and not asked again, as is a journey leg (404).
+///
+/// The journey cards and view pair the legs (`plan(_:now:)`) on every tick
+/// against `now()`; the tight changes of the last run are kept here.
 @MainActor
 final class SavedModel: ObservableObject {
     /// A saved stop's last answer.
@@ -46,6 +50,13 @@ final class SavedModel: ObservableObject {
 
     @Published private(set) var boards: [String: Board] = [:]
     @Published private(set) var routeArrivals: [String: [StopArrival]] = [:]
+    /// Each journey leg's last answer, by `Journey.Leg.key`.
+    @Published private(set) var rides: [String: RidesResponse] = [:]
+    /// Legs whose stops the server no longer knows (404).
+    @Published private(set) var goneLegs: Set<String> = []
+    /// Legs the server cannot answer for: it has no `/rides` (one from before
+    /// journeys). Asked again on each refresh, so an update shows.
+    @Published private(set) var unsupportedLegs: Set<String> = []
     /// When some item last answered in a full refresh.
     @Published private(set) var lastUpdated: Date?
     /// When each item (by ID) last answered.
@@ -54,9 +65,18 @@ final class SavedModel: ObservableObject {
     /// Where the user is, while location is authorised (HomeModel keeps it current).
     @Published var userLocation: CLLocationCoordinate2D?
 
+    /// Refreshes in a row each leg has failed, while it has never answered.
+    @Published private var legFailures: [String: Int] = [:]
+    /// Failures before a leg that never answered says so (one may pass by the next refresh).
+    nonisolated static let failuresToSay = 2
+
     private let stops: StopSource
     private let routes: FocusSource
+    private let rideSource: RideSource
     private let clock: AppClock
+    /// The tight changes each journey's last plan found (hysteresis). Not
+    /// published: planning runs as the view draws.
+    private var tightChanges: [String: Set<ConnectionPlanner.ChangeKey>] = [:]
     private var refreshTask: Task<Void, Never>?
     private var generation = 0
     /// When the last full refresh began.
@@ -69,10 +89,11 @@ final class SavedModel: ObservableObject {
 
     private static let logger = Logger(subsystem: "com.turas", category: "SavedModel")
 
-    init(store: FavouritesStore, stops: StopSource, routes: FocusSource, clock: AppClock = .system) {
+    init(store: FavouritesStore, stops: StopSource, routes: FocusSource, rides: RideSource, clock: AppClock = .system) {
         self.store = store
         self.stops = stops
         self.routes = routes
+        self.rideSource = rides
         self.clock = clock
         store.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         // An item saved while the tab shows (or put back by Undo) is fetched now.
@@ -115,6 +136,45 @@ final class SavedModel: ObservableObject {
         guard let userLocation else { return nil }
         return Int(GeoUtils.straightLineDistance(lat1: userLocation.latitude, lon1: userLocation.longitude,
                                                  lat2: place.lat, lon2: place.lon).rounded())
+    }
+
+    // MARK: - Journeys
+
+    /// A leg's last answer. One over 2 minutes old still pairs, times only
+    /// (`WayPlan.staleSince`).
+    func rides(for leg: Journey.Leg) -> RidesResponse? { rides[leg.key] }
+
+    /// Pairs every way of the journey at `now`: the planner, fed with each
+    /// leg's last answer and the walk to leg 1 (from the user when located
+    /// within 2 km, else the way's own). Keeps the tight changes for the
+    /// next run.
+    func plan(_ journey: Journey, now: Date) -> ConnectionPlanner.Plan {
+        let ways = journey.ways.map { way in
+            ConnectionPlanner.Way(
+                id: way.id,
+                legs: way.legs.map(plannerLeg),
+                walks: way.plannerWalks,
+                walkToStart: ConnectionPlanner.startWalk(
+                    metresFromUser: way.legs.first.flatMap { distanceMetres(to: $0.from) }.map(Double.init),
+                    saved: way.walkToStart.map(TimeInterval.init)
+                ),
+                failingLegs: Set(way.legs.indices.filter { legFailures[way.legs[$0].key, default: 0] >= Self.failuresToSay })
+            )
+        }
+        let plan = ConnectionPlanner.plan(ways, now: now, wasTight: tightChanges[journey.id] ?? [])
+        tightChanges[journey.id] = plan.tight
+        return plan
+    }
+
+    private func plannerLeg(_ leg: Journey.Leg) -> ConnectionPlanner.Leg? {
+        if goneLegs.contains(leg.key) {
+            return ConnectionPlanner.Leg(rides: [], served: false, mode: leg.mode, fetchedAt: answeredAt[leg.key] ?? clock.now())
+        }
+        if unsupportedLegs.contains(leg.key) {
+            return ConnectionPlanner.Leg(rides: [], mode: leg.mode, fetchedAt: clock.now(), isSupported: false)
+        }
+        guard let answer = rides[leg.key], let answered = answeredAt[leg.key] else { return nil }
+        return ConnectionPlanner.Leg(answer, fetchedAt: answered)
     }
 
     // MARK: - Lifecycle
@@ -196,10 +256,11 @@ final class SavedModel: ObservableObject {
         guard isShown, isForeground else { return }
         let stops = list.stops.filter { boards[$0.id] == nil && !inFlight.contains($0.id) }
         let routes = list.routes.filter { routeArrivals[$0.id] == nil && !inFlight.contains($0.id) }
-        guard !stops.isEmpty || !routes.isEmpty else { return }
+        let legs = list.journeyLegs.filter { rides[$0.key] == nil && !goneLegs.contains($0.key) && !unsupportedLegs.contains($0.key) && !inFlight.contains($0.key) }
+        guard !stops.isEmpty || !routes.isEmpty || !legs.isEmpty else { return }
         // Marked now, before the task runs: a save and a show can both ask.
-        inFlight.formUnion(stops.map(\.id) + routes.map(\.id))
-        Task { await fetch(stops: stops, routes: routes, isFullRefresh: false) }
+        inFlight.formUnion(stops.map(\.id) + routes.map(\.id) + legs.map(\.key))
+        Task { await fetch(stops: stops, routes: routes, legs: legs, isFullRefresh: false) }
     }
 
     // MARK: - Fetching
@@ -208,20 +269,23 @@ final class SavedModel: ObservableObject {
     func refresh() async {
         lastFullRefresh = clock.now()
         let list = store.saved
-        await fetch(stops: list.stops.filter { boards[$0.id]?.isGone != true }, routes: list.routes, isFullRefresh: true)
+        await fetch(stops: list.stops.filter { boards[$0.id]?.isGone != true }, routes: list.routes,
+                    legs: list.journeyLegs.filter { !goneLegs.contains($0.key) }, isFullRefresh: true)
     }
 
     private enum Outcome: Sendable {
         case stop(id: String, Result<StopDepartures, Error>)
         case route(id: String, Result<[StopArrival], Error>)
+        case leg(key: String, Result<RidesResponse, Error>)
     }
 
     /// Fetches the items, at most `maxConcurrentRequests` at a time, each
     /// shown as it lands. A full refresh in which any item answered dates the
     /// tab; only when every item failed does the tab say so.
-    private func fetch(stops savedStops: [SavedStop], routes savedRoutes: [SavedRouteStop], isFullRefresh: Bool) async {
+    private func fetch(stops savedStops: [SavedStop], routes savedRoutes: [SavedRouteStop], legs: [Journey.Leg] = [],
+                       isFullRefresh: Bool) async {
         let generation = generation
-        let (stops, routes) = (stops, routes)
+        let (stops, routes, rideSource) = (stops, routes, rideSource)
         var work: [@Sendable () async -> Outcome] = []
         for saved in savedStops {
             let (id, ids) = (saved.id, saved.memberIds)
@@ -234,7 +298,17 @@ final class SavedModel: ObservableObject {
                 do { return .route(id: saved.id, .success(try await Self.fetchArrivals(saved, from: routes))) } catch { return .route(id: saved.id, .failure(error)) }
             }
         }
-        let ids = savedStops.map(\.id) + savedRoutes.map(\.id)
+        for leg in legs {
+            work.append {
+                do {
+                    return .leg(key: leg.key, .success(try await rideSource.fetchRides(route: leg.route, direction: leg.direction,
+                                                                                       from: leg.from.id, to: leg.to.id)))
+                } catch {
+                    return .leg(key: leg.key, .failure(error))
+                }
+            }
+        }
+        let ids = savedStops.map(\.id) + savedRoutes.map(\.id) + legs.map(\.key)
         inFlight.formUnion(ids)
         defer {
             if generation == self.generation { inFlight.subtract(ids) }
@@ -271,6 +345,25 @@ final class SavedModel: ObservableObject {
                     answered += 1
                 case .route(_, .failure(let error)):
                     failures.append(error)
+                case .leg(let key, .success(let answer)):
+                    rides[key] = answer
+                    unsupportedLegs.remove(key)
+                    legFailures[key] = nil
+                    answeredAt[key] = now
+                    answered += 1
+                case .leg(let key, .failure(TurasServerError.needsServerUpdate)):
+                    unsupportedLegs.insert(key)
+                    answered += 1
+                case .leg(let key, .failure(let error)):
+                    if case .httpError(statusCode: 404)? = error as? TurasServerError {
+                        goneLegs.insert(key)
+                        rides[key] = nil
+                        answeredAt[key] = now
+                        answered += 1
+                    } else {
+                        failures.append(error)
+                        if rides[key] == nil, !ServerErrorText.isCancellation(error) { legFailures[key, default: 0] += 1 }
+                    }
                 }
             }
         }

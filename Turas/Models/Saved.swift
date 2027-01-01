@@ -87,30 +87,39 @@ struct SavedRouteStop: Codable, Hashable, Identifiable, Sendable {
 }
 
 /// Everything saved, stored as one JSON document under `turas.saved.v1`:
-/// `{"stops": [...], "routes": [...]}`, each in the user's order. Journeys
-/// come next as a third key: a missing key reads as empty and an entry that
-/// does not decode is skipped. When it writes (`FavouritesStore`), keys,
+/// `{"journeys": [...], "stops": [...], "routes": [...]}`, each in the user's
+/// order. A missing key reads as empty and an entry that does not decode is
+/// skipped. When it writes (`FavouritesStore`), keys,
 /// entries and fields this build does not know are kept, so no version
 /// needs a migration and an older build loses nothing a newer one wrote.
 struct SavedList: Codable, Equatable, Sendable {
     var stops: [SavedStop] = []
     var routes: [SavedRouteStop] = []
+    var journeys: [Journey] = []
 
-    var isEmpty: Bool { stops.isEmpty && routes.isEmpty }
+    var isEmpty: Bool { stops.isEmpty && routes.isEmpty && journeys.isEmpty }
 
-    init(stops: [SavedStop] = [], routes: [SavedRouteStop] = []) {
+    init(stops: [SavedStop] = [], routes: [SavedRouteStop] = [], journeys: [Journey] = []) {
         self.stops = stops
         self.routes = routes
+        self.journeys = journeys
+    }
+
+    /// Every leg of every way, each once (ways can share one).
+    var journeyLegs: [Journey.Leg] {
+        var seen = Set<String>()
+        return journeys.flatMap { $0.ways.flatMap(\.legs) }.filter { seen.insert($0.key).inserted }
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         stops = (try? container.decodeIfPresent([Lenient<SavedStop>].self, forKey: .stops))?.compactMap(\.value) ?? []
         routes = (try? container.decodeIfPresent([Lenient<SavedRouteStop>].self, forKey: .routes))?.compactMap(\.value) ?? []
+        journeys = (try? container.decodeIfPresent([Lenient<Journey>].self, forKey: .journeys))?.compactMap(\.value) ?? []
     }
 
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case stops, routes
+        case stops, routes, journeys
     }
 }
 

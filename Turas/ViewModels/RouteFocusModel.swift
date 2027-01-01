@@ -110,6 +110,7 @@ final class RouteFocusModel: ObservableObject {
     private let clock: AppClock
     private let headsignLookup: [String: String]
     private let centre: CLLocationCoordinate2D
+    private let openedAtStop: Bool
     /// For the walking time; HomeModel keeps it up to date.
     @Published var userLocation: CLLocationCoordinate2D?
     /// Where the camera should go, said as soon as there is a stop to show
@@ -157,6 +158,9 @@ final class RouteFocusModel: ObservableObject {
         self.headsign = target.headsign
         self.requestedStop = target.stop
         self.centre = centre
+        self.openedAtStop = target.stop.map {
+            GeoUtils.straightLineDistance(lat1: centre.latitude, lon1: centre.longitude, lat2: $0.lat, lon2: $0.lon) < 1
+        } ?? false
         self.userLocation = userLocation
         self.source = source
         self.staticData = staticData
@@ -248,6 +252,23 @@ final class RouteFocusModel: ObservableObject {
                               destinations: destinations)
     }
 
+    /// The stops after the open one, in order: where a journey's leg from
+    /// here can end ("Then…").
+    var stopsAfterHighlighted: [RouteStop] {
+        guard let stop = highlightedStop, let index = stops.firstIndex(where: { $0.id == stop.id }) else { return [] }
+        return Array(stops[(index + 1)...])
+    }
+
+    /// The first leg of a journey from here, waiting for where it ends: this
+    /// route, direction and stop. A bus keeps the destinations its times are
+    /// narrowed to; a Luas or train leg every destination (the server lists
+    /// only trips that reach the stop chosen). Nil until there is a stop.
+    var journeyStart: JourneyBuilderModel.PendingLeg? {
+        guard let saved = savedRoute else { return nil }
+        return JourneyBuilderModel.PendingLeg(route: route, mode: mode, direction: direction,
+                                              destinations: mode == .bus ? saved.destinations : [], from: saved.stop)
+    }
+
     /// The vehicles to draw, by the same rule as the times: opened from a
     /// row, those going to its destination (or not saying), and those on a
     /// listed trip; no Howth trains on a Malahide map. Every one when the
@@ -285,9 +306,10 @@ final class RouteFocusModel: ObservableObject {
     }
 
     /// Metres from the map centre to the highlighted stop (shown when the
-    /// user's location is unknown).
+    /// user's location is unknown); nil when opened at the stop itself (a
+    /// saved route, a journey's leg, a stop view), where it is always 0.
     var distanceFromCentre: Int? {
-        guard let stop = highlightedStop else { return nil }
+        guard !openedAtStop, let stop = highlightedStop else { return nil }
         return Int(Self.distance(from: centre, to: stop).rounded())
     }
 
