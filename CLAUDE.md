@@ -15,7 +15,7 @@ xcodebuild test -project Turas.xcodeproj -scheme Turas \
 ```
 
 - `Turas.xcodeproj` is generated and gitignored. Edit `project.yml`, never the project.
-- CI (`.github/workflows/ci.yml`, macos-latest) writes placeholder xcconfig files,
+- CI (`.github/workflows/ci.yml`, macos-26-intel) writes placeholder xcconfig files,
   runs `xcodegen generate` and `xcodebuild test` on the newest iPhone simulator. It runs
   once per pull request and again on `main` after a merge (about ten minutes); changes
   to Markdown and `docs/` alone skip it.

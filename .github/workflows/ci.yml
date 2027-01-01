@@ -22,7 +22,8 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # Intel: GitHub's Apple silicon runners (macos-latest) are often full.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
